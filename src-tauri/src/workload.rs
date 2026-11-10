@@ -2403,7 +2403,8 @@ mod tests {
         let k = known();
         let row = DigestRow {
             digest: "d".into(),
-            text: "SELECT `PublisherId` , @@`sql_mode` FROM `Publisher` WHERE `branch_sub_id` = ?".into(),
+            text: "SELECT `PublisherId` , @@`sql_mode` FROM `Publisher` WHERE `branch_sub_id` = ?"
+                .into(),
             execs: 10,
             rows_sent: 1,
             rows_examined: 1,
