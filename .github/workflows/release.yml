@@ -24,6 +24,20 @@
 # Note the manual run needs a tag that ALREADY EXISTS. This workflow does not
 # create tags: a release must be reproducible from a commit someone can check
 # out, and a tag invented by CI is not.
+#
+# **If a publish fails, re-run this workflow on the SAME tag.** Do not cut a
+# new tag to escape it. A new tag runs the same build and the same upload, so
+# it does not change the odds; it burns a version number, leaves a tag pointing
+# at a commit with no release, and needs a fresh `set-version` commit to keep
+# the checked-out source honest. `tauri-action` deletes an existing asset
+# before re-uploading, so a re-run cleans up after the failed attempt itself.
+# v0.9.6 failed on both platforms, re-ran on the same tag, and published all
+# five assets; v0.9.7 then went clean first time.
+#
+# **v0.9.5 is the one broken release**: Windows-only assets, and a `latest.json`
+# carrying neither Linux key. It was published in that state, which is exactly
+# what the `verify` job below exists to prevent. The red X is not enough on its
+# own if somebody presses Publish anyway.
 
 name: Release
 
@@ -221,6 +235,31 @@ jobs:
           # *build*, so a genuinely broken one compiles four times. CI has
           # already built and tested the same commit before a tag is cut, so a
           # build that fails here is the rare case, not the ordinary one.
+          #
+          # **It also makes the error message lie, and that is worth knowing
+          # before you trust one.** Read from the action at the commit `v0`
+          # resolves to (84b9d35, 2026-03-14), `src/utils.ts`:
+          #
+          #     for (let attempt = 1; attempt <= attempts; attempt++) {
+          #       try { return await fn() } catch (error) {
+          #         if (attempt === attempts) throw error
+          #         console.log(`Attempt ${attempt} failed, retrying...`)
+          #
+          # Every error is caught and only the LAST is thrown. And in
+          # `src/upload-release-assets.ts` the existing-asset check reads a
+          # snapshot taken before the upload loop, so a retry never deletes
+          # what the previous attempt left behind. So when attempt 1 fails
+          # after GitHub has already created the asset record, attempts 2-4
+          # all come back `422 ... "code":"already_exists"` — and that is the
+          # only error you see. The real cause is one line of
+          # "Attempt 1 failed, retrying..." with no detail at all.
+          #
+          # So: `already_exists` here usually means a transient upload failure,
+          # not a version or tag that is genuinely taken. Re-run the tag. The
+          # exception worth watching for is `already_exists` on the SAME
+          # filename straight after a "Deleting existing ..." line, which means
+          # an asset is stuck in a state the delete will not remove; that is
+          # the one case where a new tag is the right answer.
           retryAttempts: 3
           # Writes latest.json — the manifest the updater reads — alongside the
           # installers, signed with TAURI_SIGNING_PRIVATE_KEY.

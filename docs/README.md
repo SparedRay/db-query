@@ -47,54 +47,9 @@ now, read [ARCHITECTURE.md](../ARCHITECTURE.md) first.
 | 34 | [Five things from use](stage-34-five-things-from-use.md) | 🔒 **Frozen** — five reports in one message. **A dropdown that would not take a value** turned out not to be the control: `rerunOk` included `isEverything()`, so clicking any cell, row or column disabled "export every row" — and the reason was written into that option's own label, text that exists only while the popup is open, on an engine that greys a disabled row so faintly it reads as ordinary. The check was also guarding a branch that never consults the selection, so it protected nothing and cost the option a person most wants after clicking a row; E8 is inverted rather than deleted, because it had written the bug down as a guarantee. **The connection head** printed the active *tab's* database as though it belonged to the server, with the tree bolding the same name directly below — two copies, and this the weaker. **A Wrap checkbox** beside Auto-LIMIT, in a compartment, applied above the dictionary branch that returns early. **`.pane-head` had no `flex-wrap`**, so narrowing a pane squeezed each control until its label broke across lines and a 34px bar became a stack of tall thin buttons; it wraps into rows now, drops the shortcut hints via a container query on the *pane* (three docks open means a 1280px window and a 144px editor), and scrolls below the width of one button. **Disconnecting showed nothing at all** — so the state is `busy` rather than `connecting` and every slow path runs inside one `inFlight` wrapper that clears in `finally`, with one signal out to the button that was actually clicked. And **one language for the rail**, designed on a canvas first: a *property* top-left, a *count* top-right, *activity* as the whole control tracing its outline. Read-only and unsaved stack rather than taking opposite corners — 24px on a 32px button, and that limit is where the decision gets reopened — while the assistant's warning dot is removed outright, along with the class behind it rather than leaving it painting nothing. Drawing the canvas found a bug the tests could not: the trace strokes the accent, which was invisible on a live item filled with a blue connection's own colour |
 | 35 | [Diagnose a SELECT](stage-35-diagnose-a-select.md) | 🔒 **Frozen** — a toggle beside Auto-LIMIT turns Run into Diagnose, and the same keys measure the statement instead of returning its rows. The plan arrives first (`EXPLAIN FORMAT=TREE`, free), then the measured run (`EXPLAIN ANALYZE`, 8.0.18+, which **executes** — so anything not row-returning is refused from the text before a connection is touched, since the manual lists multi-table UPDATE and DELETE among what it accepts). Self time is `last × loops` minus the children's, because the printed numbers are per loop and cumulative: a lookup printed at 0.003 ms is the largest cost in the worked example once its 118,944 loops are counted. Counters come from a `SHOW SESSION STATUS` delta either side of the run, attributable because every tab holds its own connection. Verdicts inherit the dock's rule and propose no index for a statement that returns what it reads. Auto-LIMIT is suspended while the mode is on — measuring a statement the app rewrote measures a statement nobody runs. The assistant gets the statement **normalised**, literals replaced, with the real values a second deliberate click: a digest never held a value and this does. Designed on a canvas first (https://claude.ai/artifact/TRj1fHAY4Sgmr5sn1hTEXv), five decisions taken there |
 | 36 | [MCP reaches the whole workspace](stage-36-mcp-reaches-the-whole-workspace.md) | 🔒 **Frozen** — an MCP client could put a query into the editor and nothing else: it wrote to whichever connection was in front, and could read nothing back, so an agent that handed over a query was blind to the answer. Three new tools — `list_connections`, `list_tabs`, `read_tab` — and a `connection` argument on every existing one, resolved by id or by the name a person would say out loud, with an ambiguous name refused rather than guessed. **This is the stage where data leaves the app**: until now the MCP surface carried schema and nothing else, and `read_tab` returns rows a real server returned, so the tool says so and the caps are not optional — 200 rows by default, 1000 at most, long cells cut with the marker inside the value. Tab titles and results live only in the frontend, so one channel (`mcp://ask-workspace`) carries the question and the window answers; a third question later adds an arm, not another endpoint. Nothing runs: the client writes, the person presses Run, the client reads. Also the assistant's Send button, which was the only button in that pane without `mini` and had been falling back to the user agent's own chrome — a 2px outset bevel and a 16px font beside 12px everywhere else |
+| 37 | [Docs, docks, exports and chrome](stage-37-docs-docks-exports-and-chrome.md) | 🚧 **Open** — a maintenance stage of four unrelated items, grouped rather than given four trackers. The `convention` document named this file as its source while holding a hand-made extract of it, so the prose moved to [CONVENTIONS.md](CONVENTIONS.md) and both project documents now have exactly one source. An expanded dock kept the whole window when the connection changed, so the rail moved and nothing else did and the click read as a no-op. Exporting ten result sets meant ten trips through the dialog, so all-sets export asks for a folder once and names the files itself. And a question with a budget rather than a change: what the native Windows title bar costs in pixels and what `decorations: false` would cost in behaviour |
 
-## Platforms
+## Conventions
 
-**Windows is the daily driver** (recorded 2026-11-11). Every feature in this
-repo has been used there at least once, on an installed build. The Windows
-items several frozen trackers carry forward — Stage 2's `C3w`, Stage 3/4's
-`E0`, Stage 5's `P5b` and `P6`, Stage 4's `D1` — are therefore answered **by
-use**, not by a scripted pass, and the unchecked boxes stay as they are because
-a frozen tracker is never edited (see Rules). Development happens on Linux,
-which is where the test suites run.
-
-**macOS has never been built or run.** Stage 4's `D2` is genuinely open.
-
-## Two states
-
-A stage is **🚧 Open** or **🔒 Frozen**. Nothing else. Before 2026-11-15 this
-column used six words — Frozen, Built, Done, Complete, Built and confirmed,
-Experimental — which drew distinctions nobody could state, and left five stages
-sitting in a middle state for two months because closing one was nobody's job.
-
-- **🚧 Open** — work continues. The tracker is edited freely.
-- **🔒 Frozen** — the scope is delivered and the tracker is now a historical
-  record. It is never edited again.
-
-Freezing is a decision somebody makes, not something that happens. A milestone
-answered **by use** rather than by a test may be ticked, and the tracker must
-say which it was: this app is used daily on Windows, and that is evidence, but
-it is not coverage. A milestone that was **dropped** is marked `[~]` with the
-reason — an answer, not an omission. A gap that survives the freeze is written
-into the tracker as a gap. A stage whose open items were ticked because it was
-closing is a record that lies, and these are only worth keeping if they do not.
-
-## Where the truth lives
-
-**This repository is the source.** Context Graph mirrors `ARCHITECTURE.md` and
-these trackers into its `architecture` and `convention` documents, and holds
-one workstream per stage. The mirror follows the files; the files never follow
-the mirror. Edit the repo, and let the graph pick it up.
-
-## Rules
-
-- **Never edit a frozen tracker.** If something in it turns out to be wrong or
-  gets superseded, record that in the *current* stage's tracker and link back.
-  The value of a frozen tracker is that it says what we actually believed and
-  decided at the time.
-- **One stage, one file.** A stage is scoped to a coherent slice of work with
-  its own milestones. When it closes, freeze it and open the next.
-- **Milestones must be checkable by hand.** If you cannot demonstrate it, it is
-  not a milestone.
-- **Corrections are content.** When implementation proves a plan wrong, write
-  down what was wrong and why — that is usually the most useful part.
+Platforms, what a stage's status means, and the rules that govern these
+trackers: [CONVENTIONS.md](CONVENTIONS.md).

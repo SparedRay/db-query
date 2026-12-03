@@ -880,6 +880,17 @@
           </select>
         </label>
 
+        <!-- Stage 37. Which SETS, which is a different axis from which rows,
+             so it is its own control rather than two more entries in "Rows".
+             Hidden entirely when the run returned one set: a dropdown whose
+             only real answer is "this one" is furniture. -->
+        <label id="export-sets-row" hidden>Result sets
+          <select id="export-sets">
+            <option value="one">Just this one</option>
+            <option value="all">All of them, one file each</option>
+          </select>
+        </label>
+
         <label>Rows
           <select id="export-scope">
             <option value="shown">The rows shown</option>
@@ -892,6 +903,10 @@
              WebKitGTK, so the option looked ordinary, the click did nothing
              and the dialog never accounted for itself. -->
         <p id="export-scope-refusal" class="hint refusal" hidden></p>
+        <!-- What exporting every set is about to do: how many files, and -
+             the part worth agreeing to rather than discovering - how many
+             statements the server is about to be asked to run again. -->
+        <p id="export-sets-note" class="hint" hidden></p>
 
         <fieldset id="export-csv-opts">
           <legend>CSV</legend>

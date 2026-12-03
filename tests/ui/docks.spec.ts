@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { connect } from "./harness";
+import { connect, installBackend, schemaBackend, visit } from "./harness";
 
 /**
  * Every dock, held to the same head (Stage 31 §6.16).
@@ -311,4 +311,96 @@ test("a second dock takes the window from the first", async ({ page }) => {
   await expect(page.locator("#mig-pane")).not.toBeVisible();
   await expect(page.locator("#mig-expand")).toHaveAttribute("aria-pressed", "false");
   await expect(page.locator("#chat-expand")).toHaveAttribute("aria-pressed", "true");
+});
+
+// ------------------------------------------------------------- Stage 37, M3
+
+/**
+ * Two live connections, the second one on screen.
+ *
+ * Saved profiles rather than the connect dialog: the dialog makes one ad-hoc
+ * connection, and what is under test needs a second one to switch to.
+ */
+const PROFILE = {
+  id: "c1",
+  name: "local",
+  colour: "#3b82f6",
+  host: "127.0.0.1",
+  port: 3306,
+  user: "root",
+  database: null,
+  allowInvalidCerts: false,
+  rememberPassword: true,
+};
+
+async function twoConnections(page: Page) {
+  const other = { ...PROFILE, id: "c2", name: "uat" };
+  await installBackend(page, {
+    ...schemaBackend,
+    assistant_status: () => ASSISTANT_READY,
+    history_search: () => [],
+    list_profiles: () => ({ profiles: [PROFILE, other], warning: null }),
+    connect_saved: (a: Record<string, unknown>) => ({
+      id: String(a.profileId ?? a.id ?? PROFILE.id),
+      serverVersion: "8.4.0",
+      databases: ["poc"],
+      currentDatabase: "poc",
+    }),
+  });
+  await visit(page);
+  await expect(page.locator(".rail-item")).toHaveCount(2);
+  await page.locator(".rail-item").nth(0).click();
+  await expect(page.locator(".rail-item.live")).toHaveCount(1);
+  await page.locator(".rail-item").nth(1).click();
+  await expect(page.locator(".rail-item.live")).toHaveCount(2);
+}
+
+/**
+ * **The defect this stage opened on.** Every visible sign that a connection
+ * switch happened — the tabs, the schema tree, the status line — is behind the
+ * pane that has the window. The switch worked; it was simply not on screen,
+ * so the rail's selection moved and nothing else did.
+ *
+ * Looped over the plain docks rather than written against one, for the reason
+ * the file's header gives: the bug was in a rule that no dock owned.
+ */
+for (const dock of PLAIN) {
+  test(`changing the connection gives the editor back from ${dock.name}`, async ({ page }) => {
+    await twoConnections(page);
+    await page.click(dock.rail);
+    await page.click(`#${dock.name}-expand`);
+    await expect(page.locator("#app")).toHaveAttribute("data-full", dock.name);
+    await expect(page.locator("#script-tabs")).not.toBeVisible();
+
+    // The switch itself.
+    await page.locator(".rail-item").nth(0).click();
+
+    await expect(page.locator("#app")).not.toHaveAttribute("data-full", /.*/);
+    await expect(page.locator("#script-tabs")).toBeVisible();
+    await expect(page.locator(`#${dock.name}-expand`)).toHaveAttribute("aria-pressed", "false");
+
+    // The dock itself is still open — leaving the expanded view is not the
+    // same act as shutting the panel, and conflating them would lose whatever
+    // the user had open on the way past.
+    await expect(page.locator(dock.pane)).toBeVisible();
+  });
+}
+
+/**
+ * Clicking the connection already on screen is not a switch, so the expanded
+ * view stays. This pins `activate`'s early return on `id === activeId`: if the
+ * collapse were hung on the click rather than on the change, studying a panel
+ * would end every time somebody's cursor found the rail.
+ */
+test("clicking the connection already on screen leaves the expanded view alone", async ({
+  page,
+}) => {
+  await twoConnections(page);
+  await page.click("#btn-migrations");
+  await page.click("#mig-expand");
+  await expect(page.locator("#app")).toHaveAttribute("data-full", "mig");
+
+  await page.locator(".rail-item").nth(1).click();
+
+  await expect(page.locator("#app")).toHaveAttribute("data-full", "mig");
 });

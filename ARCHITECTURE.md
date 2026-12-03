@@ -341,7 +341,8 @@ them for the updater, and publishes `latest.json`.
 
 - **One stage, one tracker.** Work is scoped into stages, each with a file in
   [`docs/`](docs/) carrying the ask, the options, the decisions, the milestones
-  and what turned out to be wrong. `docs/README.md` indexes them.
+  and what turned out to be wrong. `docs/README.md` indexes them, and
+  `docs/CONVENTIONS.md` holds the rules in full — this list is a summary.
 - **A frozen tracker is never edited.** If something in it is superseded, that
   is recorded in the current stage's tracker, which links back. The value of a
   frozen tracker is that it says what we actually believed at the time.
