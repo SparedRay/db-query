@@ -323,6 +323,9 @@ const els = {
   exportScope: $<HTMLSelectElement>("export-scope"),
   exportScopeNote: $<HTMLParagraphElement>("export-scope-note"),
   exportScopeRefusal: $<HTMLParagraphElement>("export-scope-refusal"),
+  exportSets: $<HTMLSelectElement>("export-sets"),
+  exportSetsRow: $<HTMLLabelElement>("export-sets-row"),
+  exportSetsNote: $<HTMLParagraphElement>("export-sets-note"),
   exportCsvOpts: $<HTMLFieldSetElement>("export-csv-opts"),
   exportSqlOpts: $<HTMLFieldSetElement>("export-sql-opts"),
   exportError: $<HTMLParagraphElement>("export-error"),
@@ -2003,8 +2006,44 @@ function openExportDialog() {
   // still free to be overridden for this one export.
   els.sqlBatch.value = String(settings.insertBatch);
 
+  // Stage 37. The sets control only exists when there is more than one set,
+  // and it always opens on "just this one": exporting ten files is a thing to
+  // ask for, never a thing to inherit from the last export.
+  const sets = results.allSets();
+  els.exportSetsRow.hidden = sets.length < 2;
+  els.exportSets.options[1].textContent = `All ${sets.length}, one file each`;
+  els.exportSets.value = "one";
+  syncExportSets();
+
   syncExportFormat();
   els.exportDialog.showModal();
+}
+
+/** Whether the dialog is currently asking for every set. */
+function exportingAllSets(): boolean {
+  return !els.exportSetsRow.hidden && els.exportSets.value === "all";
+}
+
+/**
+ * What exporting every set is about to do.
+ *
+ * The file count is the obvious half. The statement count is the half worth
+ * stating: "every row" for ten sets is ten more round trips to a server
+ * somebody else may also be using, and that is a thing to agree to rather than
+ * to discover afterwards (D2).
+ */
+function syncExportSets() {
+  if (!exportingAllSets()) {
+    els.exportSetsNote.hidden = true;
+    return;
+  }
+  const n = results.allSets().length;
+  els.exportSetsNote.textContent =
+    `${n} file${n === 1 ? "" : "s"}, one per result set, into a folder you choose.` +
+    (els.exportScope.value === "all"
+      ? ` Every row of each: ${n} statements will be re-run against the server.`
+      : "");
+  els.exportSetsNote.hidden = false;
 }
 
 function syncExportFormat() {
@@ -2013,6 +2052,10 @@ function syncExportFormat() {
   els.exportSqlOpts.hidden = csv;
 }
 els.exportFormat.onchange = syncExportFormat;
+els.exportSets.onchange = syncExportSets;
+// The row scope changes what the all-sets note has to say, so it is read
+// by both. Previously nothing was listening to this one at all.
+els.exportScope.onchange = syncExportSets;
 els.exportCancel.onclick = () => els.exportDialog.close();
 
 function csvOptionsFromForm(): CsvOptions {
@@ -2067,6 +2110,15 @@ els.exportForm.addEventListener("submit", async (e) => {
 
   exportBusy(true);
   try {
+    // Every set is a different destination flow — a folder, settled before
+    // anything is written — so it branches here rather than threading a flag
+    // through the single-file path. The `return` is inside the `try`, so the
+    // `finally` still restores the button and a throw still reaches the catch.
+    if (exportingAllSets()) {
+      await exportAllSets(format, all, { csv, inserts });
+      return;
+    }
+
     const outcome = all
       ? await api.exportRerun(
           activeTab().id,
@@ -2103,6 +2155,91 @@ els.exportForm.addEventListener("submit", async (e) => {
     exportBusy(false);
   }
 });
+
+/**
+ * Export every result set in the run, one file each (Stage 37).
+ *
+ * The destination is settled first and separately, for the reason
+ * `export_destination` was split out in Stage 22: a folder picker never asks
+ * about overwriting, so the names that already exist come back with the folder
+ * and the question is the app's own `choose()` rather than a native box the UI
+ * tests cannot reach. Nothing is written until it is answered.
+ */
+async function exportAllSets(
+  format: ExportFormat,
+  everyRow: boolean,
+  options: { csv: CsvOptions; inserts: InsertOptions },
+) {
+  const sets = results.allSets();
+  const base = options.inserts.table;
+
+  const dest = await api.exportSetsDestination(
+    base,
+    sets.map((s) => s.label),
+    format,
+  );
+  // Dismissed. Not a failure, and not something to report as one.
+  if (!dest) return;
+  if (dest.existing.length && !(await confirmOverwrite(dest.folder, dest.existing))) return;
+
+  const outcome = everyRow
+    ? await api.exportRerunSets(
+        activeTab().id,
+        dest.folder,
+        sets.map((s) => ({ label: s.label, sql: s.sql })),
+        format,
+        options,
+        base,
+      )
+    : await api.exportSets(
+        dest.folder,
+        sets.map((s) => ({
+          label: s.label,
+          result: { columns: s.columns, rows: s.rows, truncated: s.truncated },
+        })),
+        format,
+        options,
+        base,
+      );
+
+  // A file that failed keeps the dialog open, where the report sits beside the
+  // settings that produced it. Closing over a partial export and putting the
+  // bad news in a note that fades is how you end up with eight files and no
+  // memory of which two are missing.
+  if (outcome.files.some((f) => f.error)) {
+    els.exportError.textContent = describeAllSets(outcome);
+    els.exportError.hidden = false;
+    return;
+  }
+  showNote(describeAllSets(outcome));
+  els.exportDialog.close();
+}
+
+/** What landed, where, and what did not. */
+function describeAllSets(o: import("./api").AllSetsOutcome): string {
+  const ok = o.files.filter((f) => !f.error);
+  const bad = o.files.filter((f) => f.error);
+  const rows = ok.reduce((n, f) => n + f.rowsWritten, 0);
+
+  const lines = [
+    `${ok.length} file${ok.length === 1 ? "" : "s"} written to ${o.folder} — ` +
+      `${rows} row(s) in all.`,
+  ];
+  if (bad.length) {
+    // Named, not counted. "2 failed" in a folder of ten is not something
+    // anybody can act on.
+    lines.push(`${bad.length} could not be written:`);
+    lines.push(...bad.map((f) => `  ${f.name} — ${f.error}`));
+  }
+  if (ok.some((f) => f.truncatedSource)) {
+    lines.push(
+      "Some of these sets had already been cut short by the row ceiling, so " +
+        "those files hold what was on screen rather than the whole query.",
+    );
+  }
+  lines.push(...o.warnings);
+  return lines.join("\n");
+}
 
 /**
  * Say what actually landed in the file.
@@ -3289,6 +3426,16 @@ conns = new ConnectionManager($("rail"), {
   onActivate: (entry) => {
     // Switching connection swaps the whole workspace: tabs, schema tree and
     // status. The connection being left keeps its sessions and running queries.
+    //
+    // **And the expanded view ends here**, before any of that paints. Expanded
+    // is a study of one connection (§6.14), and every visible sign that the
+    // switch happened — the tabs, the tree, the status line — is behind the
+    // pane that has the window. Leaving it expanded made the rail's selection
+    // move and nothing else, which reads as a click that did nothing.
+    //
+    // First, not last, so the repaints below land in the layout the user will
+    // actually be looking at.
+    collapseFullDock();
     showTree(entry.profile.id);
     tabs.setActiveConnection(entry.profile.id);
     connected = entry.connected;
@@ -5914,7 +6061,7 @@ async function runExport(
     const dest = await api.exportDestination(connectionId, picks, layout, `${name}-${stamp}.sql`);
     // Dismissed. Not an outcome to report.
     if (!dest) return;
-    if (dest.existing.length && !(await confirmOverwrite(dest))) return;
+    if (dest.existing.length && !(await confirmOverwrite(dest.path, dest.existing))) return;
 
     jobRunning = "A schema export";
     strip = jobShow("Exporting schema", () => void api.exportSchemaCancel(id));
@@ -5975,15 +6122,15 @@ async function runExport(
  * `3 files will be overwritten` in a folder of forty is not something anyone
  * can check.
  */
-async function confirmOverwrite(dest: import("./api").ExportDestination): Promise<boolean> {
-  const n = dest.existing.length;
+async function confirmOverwrite(path: string, existing: string[]): Promise<boolean> {
+  const n = existing.length;
   // Long enough to be unreadable as a list, and the names stop being the point.
-  const shown = dest.existing.slice(0, 12);
+  const shown = existing.slice(0, 12);
   const rest = n - shown.length;
   const answer = await choose(
     `Overwrite ${n} file${n === 1 ? "" : "s"}?`,
     [
-      `${dest.path} already contains:`,
+      `${path} already contains:`,
       "",
       ...shown,
       ...(rest > 0 ? [`and ${rest} more`] : []),

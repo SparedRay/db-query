@@ -736,6 +736,43 @@ export class ResultView {
     };
   }
 
+  /**
+   * Every result set in this run, whole, with the number the strip shows.
+   *
+   * **The selection does not apply.** It belongs to one set — you cannot
+   * hand-pick cells across ten of them — so exporting all of them exports all
+   * of each. `selectedData` is the narrowing one, and the two are deliberately
+   * separate rather than one function with a flag.
+   *
+   * `label` is 1-based and counts result sets, not statements: a script whose
+   * third statement is the second thing to return rows gives that set label 2,
+   * which is what the strip beside it says.
+   */
+  allSets(): Array<{
+    label: number;
+    sql: string;
+    columns: ColumnMeta[];
+    rows: CellValue[][];
+    truncated: boolean;
+  }> {
+    const r = this.result;
+    if (!r) return [];
+    return resultSets(r).map((i, nth) => {
+      const s = r.statements[i];
+      const o = s.outcome;
+      // `resultSets` returned it, so it is a rows outcome; narrowing here
+      // rather than asserting keeps the compiler in the loop.
+      if (o.type !== "rows") throw new Error("resultSets returned a non-rows statement");
+      return {
+        label: nth + 1,
+        sql: s.sql,
+        columns: o.columns,
+        rows: o.rows,
+        truncated: o.truncated,
+      };
+    });
+  }
+
   /** The SQL behind the active statement, for the unbounded re-run. */
   activeStatementSql(): string | null {
     return this.result?.statements[this.active]?.sql ?? null;

@@ -511,6 +511,116 @@ pub fn rerunnable(sql: &str) -> Result<String, String> {
     }
 }
 
+// ------------------------------------------------------ more than one set
+
+/// One file in a multi-set export.
+///
+/// `error` on the file rather than on the call: ten sets are ten writes, and
+/// the ninth failing must neither throw away the eight that worked nor stop
+/// the tenth from being tried. A partial export is a real outcome and the only
+/// unacceptable thing is not saying which part.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SetOutcome {
+    /// The number this set carries in the results strip, 1-based, so a file on
+    /// disk can be matched to what the user was looking at.
+    pub label: usize,
+    pub name: String,
+    pub rows_written: usize,
+    pub truncated_source: bool,
+    pub bytes_written: u64,
+    pub error: Option<String>,
+}
+
+/// What a whole multi-set export came to.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AllSetsOutcome {
+    pub folder: String,
+    pub files: Vec<SetOutcome>,
+    pub warnings: Vec<String>,
+}
+
+/// A result set with the number the user sees beside it.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NumberedSet {
+    pub label: usize,
+    pub result: ResultSet,
+}
+
+/// A statement to re-run, with the number the user sees beside its result.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NumberedStatement {
+    pub label: usize,
+    pub sql: String,
+}
+
+/// The extension a format writes.
+pub fn extension(format: ExportFormat) -> &'static str {
+    match format {
+        ExportFormat::Csv => "csv",
+        ExportFormat::Inserts => "sql",
+    }
+}
+
+/// What one set's file is called inside the chosen folder.
+///
+/// **The label, not the position in the vector.** A script's third statement
+/// may be the second thing that returned rows; the file has to match the strip
+/// the user was reading rather than an index they never saw.
+pub fn set_file_name(base: &str, label: usize, format: ExportFormat) -> String {
+    format!("{}-{}.{}", safe_stem(base), label, extension(format))
+}
+
+/// Every file a multi-set export will write, in order.
+///
+/// Separate from writing because the clash check has to happen before any of
+/// it: a folder picker does not ask about overwriting, so the names are
+/// collected, compared with the folder, and put to the user first.
+pub fn set_file_names(base: &str, labels: &[usize], format: ExportFormat) -> Vec<String> {
+    labels
+        .iter()
+        .map(|l| set_file_name(base, *l, format))
+        .collect()
+}
+
+/// The table one set's `INSERT`s name.
+///
+/// One table name across ten scripts would have nine of them claiming to fill
+/// a table their rows never came from, and claiming it silently.
+pub fn set_table_name(base: &str, label: usize) -> String {
+    format!("{base}_{label}")
+}
+
+/// User text as a file-name stem.
+///
+/// The base is a tab title or a table name typed into the dialog, so it is
+/// user text and must not be able to act as a path — the same reason
+/// `dumprun::safe_file_name` exists. A tab called `a/b` must not write two
+/// directories up, and `.` is folded in with the rest rather than kept,
+/// because a stem of `..` is the one that walks.
+///
+/// Nothing surviving yields `export`, not an empty stem: a file called `.csv`
+/// is hidden on Linux and refused outright on Windows.
+fn safe_stem(base: &str) -> String {
+    let kept: String = base
+        .trim()
+        .chars()
+        .map(|c| match c {
+            'a'..='z' | 'A'..='Z' | '0'..='9' | '-' | '_' => c,
+            _ => '_',
+        })
+        .collect();
+    let trimmed = kept.trim_matches('_');
+    if trimmed.is_empty() {
+        "export".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
 // -------------------------------------------------------------------- writing
 
 pub fn write(path: &Path, body: &str) -> Result<u64, String> {
@@ -962,5 +1072,68 @@ mod tests {
         let columns = vec![col("a", "INT"), col("b", "INT")];
         let rows = vec![vec![CellValue::Int(1)]];
         assert!(to_inserts(&columns, &rows, &insert_opts(), None).is_err());
+    }
+
+    // ------------------------------------------- naming, for more than one set
+
+    #[test]
+    fn a_set_is_named_by_its_label_not_its_position() {
+        // Statements 1, 3 and 7 returned rows. The files must carry those
+        // numbers, because those are the numbers on the strip the user read.
+        assert_eq!(
+            set_file_names("orders", &[1, 3, 7], ExportFormat::Csv),
+            vec!["orders-1.csv", "orders-3.csv", "orders-7.csv"]
+        );
+    }
+
+    #[test]
+    fn each_format_gets_its_own_extension() {
+        assert_eq!(set_file_name("q", 2, ExportFormat::Csv), "q-2.csv");
+        assert_eq!(set_file_name("q", 2, ExportFormat::Inserts), "q-2.sql");
+    }
+
+    /// The one that matters: the base is user text, so it must not be able to
+    /// act as a path. A tab called `a/b` writing `a/b-1.csv` would land
+    /// outside the folder the user chose.
+    #[test]
+    fn a_base_cannot_escape_the_folder() {
+        assert_eq!(set_file_name("a/b", 1, ExportFormat::Csv), "a_b-1.csv");
+        assert_eq!(
+            set_file_name("../../etc/passwd", 1, ExportFormat::Csv),
+            "etc_passwd-1.csv"
+        );
+        assert_eq!(set_file_name("..", 1, ExportFormat::Csv), "export-1.csv");
+        // Both the colon and the separator map, so two underscores is right:
+        // the point is that neither survives, not that the result is pretty.
+        assert_eq!(
+            set_file_name("C:\\windows\\x", 1, ExportFormat::Csv),
+            "C__windows_x-1.csv"
+        );
+        // No separator survives, whichever one the platform uses.
+        for base in ["a/b", "a\\b", "..", "../x", "a:b"] {
+            let name = set_file_name(base, 1, ExportFormat::Csv);
+            assert!(
+                !name.contains('/') && !name.contains('\\') && !name.contains(':'),
+                "{base} produced {name}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_base_that_leaves_nothing_still_names_a_file() {
+        // Not ".csv" — hidden on Linux, refused on Windows.
+        for base in ["", "   ", "___", "///"] {
+            assert_eq!(
+                set_file_name(base, 4, ExportFormat::Csv),
+                "export-4.csv",
+                "base {base:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn every_script_names_its_own_table() {
+        assert_eq!(set_table_name("exported_rows", 1), "exported_rows_1");
+        assert_eq!(set_table_name("exported_rows", 2), "exported_rows_2");
     }
 }

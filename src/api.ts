@@ -656,6 +656,38 @@ export type Outcome =
   | { type: "affected"; rows: number }
   | { type: "error"; message: string };
 
+/** Where a multi-set export will write, and what it would replace. */
+export interface SetsDestination {
+  folder: string;
+  /** Every file the export will write, in set order. */
+  names: string[];
+  /** Those of them the folder already holds. */
+  existing: string[];
+}
+
+/** One result set, carrying the number the strip shows beside it. */
+export interface NumberedSet {
+  label: number;
+  result: ResultSet;
+}
+
+/** What one file in a multi-set export came to. `error` is set when that one
+ *  file failed; the others may still have been written. */
+export interface SetOutcome {
+  label: number;
+  name: string;
+  rowsWritten: number;
+  truncatedSource: boolean;
+  bytesWritten: number;
+  error: string | null;
+}
+
+export interface AllSetsOutcome {
+  folder: string;
+  files: SetOutcome[];
+  warnings: string[];
+}
+
 export interface StatementResult {
   /** Byte offsets of this statement inside the script that was submitted. Add
    *  the script's own offset in the buffer to find it in the editor. */
@@ -1711,6 +1743,30 @@ export const api = {
   ) =>
     invoke<ExportOutcome | null>("export_rerun", {
       tabId, sql, format, options, suggestedName,
+    }),
+  /** Where a multi-set export will write. `null` when the folder dialog was
+   *  dismissed. The names come back so the overwrite question can be ours. */
+  exportSetsDestination: (baseName: string, labels: number[], format: ExportFormat) =>
+    invoke<SetsDestination | null>("export_sets_destination", { baseName, labels, format }),
+  /** Write every set the grid holds, one file each, into a settled folder. */
+  exportSets: (
+    folder: string,
+    sets: NumberedSet[],
+    format: ExportFormat,
+    options: ExportOptions,
+    baseName: string,
+  ) => invoke<AllSetsOutcome>("export_sets", { folder, sets, format, options, baseName }),
+  /** Re-run every set's statement with no row ceiling, one file each. */
+  exportRerunSets: (
+    tabId: string,
+    folder: string,
+    statements: Array<{ label: number; sql: string }>,
+    format: ExportFormat,
+    options: ExportOptions,
+    baseName: string,
+  ) =>
+    invoke<AllSetsOutcome>("export_rerun_sets", {
+      tabId, folder, statements, format, options, baseName,
     }),
   // --- the schema export (Stage 22).
 

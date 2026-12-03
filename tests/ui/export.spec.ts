@@ -477,3 +477,169 @@ test("an engine that cannot stream says so in the dialog, not in the option", as
   await expect(why).toContainText("cannot stream");
   await expect(page.locator("#export-scope")).toHaveValue("shown");
 });
+
+// --------------------------------------------------- Stage 37: every set
+
+const DEST = { folder: "/tmp/out", names: ["t-1.csv", "t-2.csv", "t-3.csv"], existing: [] as string[] };
+
+function allSetsOutcome(n: number) {
+  return {
+    folder: "/tmp/out",
+    files: Array.from({ length: n }, (_, i) => ({
+      label: i + 1,
+      name: `t-${i + 1}.csv`,
+      rowsWritten: 2,
+      truncatedSource: false,
+      bytesWritten: 64,
+      error: null as string | null,
+    })),
+    warnings: [] as string[],
+  };
+}
+
+/** Three statements, all returning rows. */
+function threeSets() {
+  const a = rowsResult([{ name: "id", sqlType: "INT" }], [[1], [2]], { sql: "SELECT 1" });
+  const b = rowsResult([{ name: "n", sqlType: "INT" }], [[7], [8]], { sql: "SELECT 2" });
+  const c = rowsResult([{ name: "s" }], [["x"], ["y"]], { sql: "SELECT 3" });
+  return { ...a, statements: [...a.statements, ...b.statements, ...c.statements] };
+}
+
+/**
+ * Two result sets with a statement between them that returned none.
+ *
+ * The fixture that pins what `label` means: statements 1 and 3 returned rows,
+ * so the labels are 1 and 2 — the numbers the strip shows — and not 1 and 3.
+ */
+function setsAcrossANonResult() {
+  const a = rowsResult([{ name: "id", sqlType: "INT" }], [[1]], { sql: "SELECT 1" });
+  const b = rowsResult([{ name: "n", sqlType: "INT" }], [[7]], { sql: "SELECT 3" });
+  const middle = {
+    ...a.statements[0],
+    sql: "UPDATE t SET x = 1",
+    kind: "modify",
+    outcome: { type: "affected", rows: 3 },
+  };
+  return { ...a, statements: [a.statements[0], middle, b.statements[0]] };
+}
+
+async function withSets(page: Page, result: unknown, extra = {}) {
+  await withRows(page, result, {
+    export_sets_destination: () => DEST,
+    export_sets: () => allSetsOutcome(3),
+    export_rerun_sets: () => allSetsOutcome(3),
+    ...extra,
+  });
+  await page.click("#btn-export");
+  await expect(page.locator("#export-dialog")).toBeVisible();
+}
+
+test("S1 — one result set is not offered a choice of sets", async ({ page }) => {
+  await withSets(page, TWO_ROWS);
+  // A dropdown whose only honest answer is "this one" is furniture.
+  await expect(page.locator("#export-sets-row")).toBeHidden();
+});
+
+test("S1 — three result sets are, and it opens on just this one", async ({ page }) => {
+  await withSets(page, threeSets());
+  await expect(page.locator("#export-sets-row")).toBeVisible();
+  await expect(page.locator("#export-sets")).toHaveValue("one");
+  // Exporting ten files is asked for, never inherited.
+  await expect(page.locator("#export-sets option").nth(1)).toHaveText("All 3, one file each");
+});
+
+test("S5 — every set goes to one folder, asked for once", async ({ page }) => {
+  await withSets(page, threeSets());
+  await page.selectOption("#export-sets", "all");
+  await page.click("#export-ok");
+
+  const sent = (await calls(page)).filter((c) => c.cmd === "export_sets");
+  expect(sent).toHaveLength(1);
+  const sets = sent[0].args.sets as Array<{ label: number; result: { rows: unknown[][] } }>;
+  expect(sets.map((s) => s.label)).toEqual([1, 2, 3]);
+  // Each file gets its own set's rows, not the focused set's three times over.
+  expect(sets.map((s) => s.result.rows.length)).toEqual([2, 2, 2]);
+  expect(sent[0].args.folder).toBe("/tmp/out");
+
+  // One folder dialog. A second would be the whole complaint, back again.
+  expect((await calls(page)).filter((c) => c.cmd === "export_sets_destination")).toHaveLength(1);
+  await expect(page.locator("#export-dialog")).toBeHidden();
+});
+
+test("S5 — the label is the set's number, not the statement's", async ({ page }) => {
+  await withSets(page, setsAcrossANonResult(), { export_sets: () => allSetsOutcome(2) });
+  await page.selectOption("#export-sets", "all");
+  await page.click("#export-ok");
+
+  const sent = (await calls(page)).filter((c) => c.cmd === "export_sets");
+  const labels = (sent[0].args.sets as Array<{ label: number }>).map((s) => s.label);
+  // Statements 1 and 3 returned rows. The strip calls them 1 and 2.
+  expect(labels).toEqual([1, 2]);
+
+  // And the destination was asked for those same two names, so the folder it
+  // checked for clashes is the folder these files land in.
+  const dest = (await calls(page)).filter((c) => c.cmd === "export_sets_destination");
+  expect(dest[0].args.labels).toEqual([1, 2]);
+});
+
+test("S6 — choosing every row says how many statements it will re-run", async ({ page }) => {
+  await withSets(page, threeSets());
+  await page.selectOption("#export-sets", "all");
+  const note = page.locator("#export-sets-note");
+  await expect(note).toBeVisible();
+  await expect(note).toContainText("3 files");
+  await expect(note).not.toContainText("re-run");
+
+  // The cost of the unbounded scope, stated before it is agreed to.
+  await page.selectOption("#export-scope", "all");
+  await expect(note).toContainText("3 statements will be re-run");
+
+  await page.click("#export-ok");
+  const sent = (await calls(page)).filter((c) => c.cmd === "export_rerun_sets");
+  expect(sent).toHaveLength(1);
+  expect((sent[0].args.statements as Array<{ sql: string }>).map((s) => s.sql)).toEqual([
+    "SELECT 1",
+    "SELECT 2",
+    "SELECT 3",
+  ]);
+});
+
+test("S7 — files already in the folder are confirmed before anything is written", async ({
+  page,
+}) => {
+  await withSets(page, threeSets(), {
+    export_sets_destination: () => ({ ...DEST, existing: ["t-1.csv", "t-3.csv"] }),
+  });
+  await page.selectOption("#export-sets", "all");
+  await page.click("#export-ok");
+
+  const ask = page.locator("dialog.ask");
+  await expect(ask).toContainText("Overwrite 2 files?");
+  await expect(ask).toContainText("t-1.csv");
+  await expect(ask).toContainText("/tmp/out");
+
+  await ask.locator('button:has-text("Cancel")').click();
+  // Nothing written, and the export dialog is still there to retry from.
+  expect((await calls(page)).some((c) => c.cmd === "export_sets")).toBe(false);
+  await expect(page.locator("#export-dialog")).toBeVisible();
+});
+
+test("S8 — a set that could not be written is named, and the dialog stays open", async ({
+  page,
+}) => {
+  const partial = allSetsOutcome(3);
+  partial.files[1].error = "Permission denied";
+  partial.files[1].rowsWritten = 0;
+  await withSets(page, threeSets(), { export_sets: () => partial });
+
+  await page.selectOption("#export-sets", "all");
+  await page.click("#export-ok");
+
+  // Named, not counted: "1 failed" among ten is not something to act on.
+  const err = page.locator("#export-error");
+  await expect(err).toBeVisible();
+  await expect(err).toContainText("t-2.csv");
+  await expect(err).toContainText("Permission denied");
+  // Closing over a partial export is how you end up not knowing which is missing.
+  await expect(page.locator("#export-dialog")).toBeVisible();
+});

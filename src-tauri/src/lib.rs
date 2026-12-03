@@ -2217,6 +2217,291 @@ async fn export_rerun(
     }))
 }
 
+/// Where a multi-set export will write, settled before anything is written.
+///
+/// The same split as `export_destination`, for the same reason: a folder
+/// picker never asks about overwriting, and a native message box is one the UI
+/// tests cannot reach. So the names come back with the folder, the ones
+/// already there come back beside them, and the question is the app's own.
+#[derive(Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SetsDestination {
+    folder: String,
+    /// Every file this export will write, in set order.
+    names: Vec<String>,
+    /// Those of them the folder already holds.
+    existing: Vec<String>,
+}
+
+#[tauri::command]
+async fn export_sets_destination(
+    app: tauri::AppHandle,
+    base_name: String,
+    labels: Vec<usize>,
+    format: export::ExportFormat,
+) -> Result<Option<SetsDestination>, String> {
+    // Before the dialog. Being told there was nothing to export having just
+    // chosen a folder is a worse way to learn it.
+    if labels.is_empty() {
+        return Err("This run returned no result sets to export.".into());
+    }
+
+    let Some(folder) = pick_folder(&app).await? else {
+        return Ok(None);
+    };
+
+    let names = export::set_file_names(&base_name, &labels, format);
+    let existing = names
+        .iter()
+        .filter(|n| folder.join(n).is_file())
+        .cloned()
+        .collect();
+
+    Ok(Some(SetsDestination {
+        folder: folder.to_string_lossy().into_owned(),
+        names,
+        existing,
+    }))
+}
+
+/// Write every result set the grid is holding, one file each.
+///
+/// The rows come from the frontend, as they do for `export_csv` — this is the
+/// "rows shown" scope applied to all the sets rather than one, and it goes
+/// nowhere near the server.
+///
+/// **One failure does not end the export.** Each set's outcome carries its own
+/// error, so nine files landing and the tenth failing is reported as exactly
+/// that rather than as a failed call with eight files mysteriously on disk.
+#[tauri::command]
+async fn export_sets(
+    folder: String,
+    sets: Vec<export::NumberedSet>,
+    format: export::ExportFormat,
+    options: export::ExportOptions,
+    base_name: String,
+) -> Result<export::AllSetsOutcome, String> {
+    let dir = std::path::PathBuf::from(&folder);
+    if !dir.is_dir() {
+        return Err(format!("{folder} is no longer a folder."));
+    }
+
+    let mut files: Vec<export::SetOutcome> = Vec::new();
+    let mut warnings: Vec<String> = Vec::new();
+    let mut said_binary = false;
+    let mut said_null = false;
+    let mut said_derived = false;
+
+    for set in &sets {
+        let name = export::set_file_name(&base_name, set.label, format);
+
+        let built: Result<String, String> = match format {
+            export::ExportFormat::Csv => Ok(export::to_csv(
+                &set.result.columns,
+                &set.result.rows,
+                &options.csv,
+            )),
+            export::ExportFormat::Inserts => {
+                // Each script names its own table. One name across ten files
+                // would be wrong for nine of them.
+                let mut o = options.inserts.clone();
+                o.table = export::set_table_name(&options.inserts.table, set.label);
+
+                if o.create_table && !said_derived {
+                    warnings.push(
+                        "Each script's CREATE TABLE was derived from its result columns, \
+                         not read from the server: types are widened and there are no keys \
+                         or defaults. Exporting one set at a time uses the server's own \
+                         definition when the rows came from a single table."
+                            .into(),
+                    );
+                    said_derived = true;
+                }
+
+                // The error flows into `built` rather than out of the
+                // function: a set whose schema cannot be derived is one failed
+                // file, not a failed export.
+                let create: Result<Option<String>, String> = if o.create_table {
+                    export::derived_create_table(&set.result.columns, o.db.as_deref(), &o.table)
+                        .map(Some)
+                } else {
+                    Ok(None)
+                };
+
+                create.and_then(|c| {
+                    export::to_inserts(&set.result.columns, &set.result.rows, &o, c.as_deref())
+                })
+            }
+        };
+
+        match built.and_then(|body| export::write(&dir.join(&name), &body)) {
+            Ok(bytes_written) => files.push(export::SetOutcome {
+                label: set.label,
+                name,
+                rows_written: set.result.rows.len(),
+                truncated_source: set.result.truncated,
+                bytes_written,
+                error: None,
+            }),
+            Err(e) => files.push(export::SetOutcome {
+                label: set.label,
+                name,
+                rows_written: 0,
+                truncated_source: set.result.truncated,
+                bytes_written: 0,
+                error: Some(e),
+            }),
+        }
+
+        // Said once for the export, not once per file: ten copies of the same
+        // sentence is noise, and the thing being warned about is the same.
+        if !said_binary {
+            if let Some(w) = export::binary_column_warning(&set.result.columns) {
+                warnings.push(w);
+                said_binary = true;
+            }
+        }
+        if !said_null
+            && format == export::ExportFormat::Csv
+            && options.csv.null_as.is_empty()
+            && set
+                .result
+                .rows
+                .iter()
+                .flatten()
+                .any(|c| matches!(c, CellValue::Null))
+        {
+            warnings
+                .push("NULLs were written as empty fields; CSV cannot tell the two apart.".into());
+            said_null = true;
+        }
+    }
+
+    Ok(export::AllSetsOutcome {
+        folder: dir.display().to_string(),
+        files,
+        warnings,
+    })
+}
+
+/// Re-run every set's statement and write each whole result to its own file.
+///
+/// The unbounded scope applied to all the sets. Every statement is checked for
+/// re-runnability **before the first one runs**, so a script with one
+/// non-re-runnable statement among ten refuses as a whole rather than leaving
+/// a folder of files that stops partway with no explanation in it.
+#[tauri::command]
+async fn export_rerun_sets(
+    state: State<'_, AppState>,
+    tab_id: String,
+    folder: String,
+    statements: Vec<export::NumberedStatement>,
+    format: export::ExportFormat,
+    options: export::ExportOptions,
+    base_name: String,
+) -> Result<export::AllSetsOutcome, String> {
+    let dir = std::path::PathBuf::from(&folder);
+    if !dir.is_dir() {
+        return Err(format!("{folder} is no longer a folder."));
+    }
+
+    // All of them, up front. `export_rerun` checks one statement before
+    // opening its dialog for the same reason; here the cost of checking late
+    // is measured in files already on disk.
+    let mut planned: Vec<(usize, String)> = Vec::new();
+    for s in &statements {
+        match export::rerunnable(&s.sql) {
+            Ok(text) => planned.push((s.label, text)),
+            Err(e) => return Err(format!("Result {} cannot be re-run: {e}", s.label)),
+        }
+    }
+
+    let mut files: Vec<export::SetOutcome> = Vec::new();
+    let mut warnings: Vec<String> = Vec::new();
+
+    for (label, statement) in planned {
+        let name = export::set_file_name(&base_name, label, format);
+        let path = dir.join(&name);
+
+        let written = match format {
+            export::ExportFormat::Csv => {
+                let o = options.csv.clone();
+                let h = options.csv.clone();
+                exec::stream_to_file(
+                    &state,
+                    &tab_id,
+                    &statement,
+                    &path,
+                    move |row, buf| {
+                        buf.push_str(&export::csv_row(row, &o));
+                        Ok(())
+                    },
+                    move |row| Ok(export::csv_header(row, &h)),
+                )
+                .await
+            }
+            export::ExportFormat::Inserts => {
+                let mut o = options.inserts.clone();
+                o.table = export::set_table_name(&options.inserts.table, label);
+                let h = o.clone();
+                exec::stream_to_file(
+                    &state,
+                    &tab_id,
+                    &statement,
+                    &path,
+                    move |row, buf| export::insert_row(row, &o, buf),
+                    move |row| export::insert_header(row, &h),
+                )
+                .await
+            }
+        };
+
+        match written {
+            Ok((rows_written, bytes_written, cancelled)) => {
+                if cancelled {
+                    warnings.push(format!(
+                        "Result {label} was cancelled after {rows_written} rows. Its file holds \
+                         what had been read by then, and the sets after it were not written."
+                    ));
+                    files.push(export::SetOutcome {
+                        label,
+                        name,
+                        rows_written,
+                        truncated_source: false,
+                        bytes_written,
+                        error: None,
+                    });
+                    break;
+                }
+                files.push(export::SetOutcome {
+                    label,
+                    name,
+                    rows_written,
+                    // Everything came from the server, so by construction this
+                    // did not start from a truncated set.
+                    truncated_source: false,
+                    bytes_written,
+                    error: None,
+                });
+            }
+            Err(e) => files.push(export::SetOutcome {
+                label,
+                name,
+                rows_written: 0,
+                truncated_source: false,
+                bytes_written: 0,
+                error: Some(e),
+            }),
+        }
+    }
+
+    Ok(export::AllSetsOutcome {
+        folder: dir.display().to_string(),
+        files,
+        warnings,
+    })
+}
+
 /// The table a result set came from, when it came from one.
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -3338,6 +3623,9 @@ pub fn run() {
             export_inserts,
             clipboard_text,
             export_rerun,
+            export_sets_destination,
+            export_sets,
+            export_rerun_sets,
             statement_at_cursor,
             split_statements,
             format_sql,
