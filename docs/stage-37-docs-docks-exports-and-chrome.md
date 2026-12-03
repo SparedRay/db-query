@@ -158,11 +158,10 @@ source and `cg sync` covers both.
 
 ## 5. Milestones
 
-- [ ] **M1 — Both project documents have one source each.**
+- [x] **M1 — Both project documents have one source each.**
       `docs/CONVENTIONS.md` exists, this file links to it, and `cg sync`
-      reports two mirrored files in sync. **Carried**: the files are written,
-      the registration is not, because `cg mirror` reads the committed blob.
-      See §8.
+      reports **2 mirrored file(s)**, both in sync. `ARCHITECTURE.md` needed
+      `--apply` after its §8 edit, which is the only direction the rule allows.
 - [x] **M2 — The release pipeline's failure modes are written down** in
       `release.yml`'s header: the `already_exists` masking, re-running the tag,
       and that v0.9.5 shipped Linux-less.
@@ -192,8 +191,7 @@ source and `cg sync` covers both.
 ### Phase 1 — Documentation
 - [x] `docs/CONVENTIONS.md`, carrying the four prose sections verbatim
 - [x] This index keeps the table, links to the new file, gains a row 37
-- [ ] Register the new file as a mirror; `cg sync` shows two, in sync —
-      **carried**, needs a commit first (§8)
+- [x] Register the new file as a mirror; `cg sync` shows two, in sync
 - [x] `release.yml` header: the three release facts
 
 ### Phase 2 — The expanded dock
@@ -309,17 +307,13 @@ on the exact value — at 32px or at 48px the trade is the same one.
 
 ## 9. Still open
 
-**`docs/CONVENTIONS.md` is not registered as a mirror yet.** `cg mirror` reads
-the committed blob rather than the working tree, and says so:
-
-```
-docs/CONVENTIONS.md isn't committed on HEAD.
-```
-
-So the last step of M1 waits on a commit, after which
-`cg mirror docs/CONVENTIONS.md --type convention` registers it and `cg sync`
-should report two mirrored files in sync. Until then the `convention` document
-still names `docs/README.md` as its source and still holds the older extract.
+**The real folder dialog has never run.** Every export test stubs
+`export_sets_destination`, so what is proved is the frontend's half — the
+labels, the counts, the overwrite question, the partial-failure report.
+`pick_folder` returning an actual path from an actual dialog, and ten files
+landing in a folder somebody chose, is unexercised. This is the milestone to
+close **by use** on Windows before the stage freezes, and the reason it
+matters more than usual: a wrong folder means files in the wrong place.
 
 **Exporting every set as `INSERT`s derives every CREATE TABLE.** Exporting one
 set at a time asks the server for the real `CREATE TABLE` when the rows came
