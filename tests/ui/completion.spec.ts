@@ -324,3 +324,141 @@ test("columns outrank keywords and tables once a table is in scope", async ({ pa
   expect(list.slice(0, 3).join(" ")).toContain("email");
   expect(list.slice(0, 3).join(" ")).toContain("display_name");
 });
+// ----------------------------------------------------------- Stage 38, E1
+
+/**
+ * **The popup is the app's, not the library's** (E1).
+ *
+ * Nothing styled it. Read from `@codemirror/autocomplete` 6.20.3, the dark
+ * defaults are `background: #333338`, `color: white` and **no border** — the
+ * bordered variant is `&light` only — so on this theme it was a borderless
+ * grey slab in a colour the app uses nowhere.
+ *
+ * Asserted against the tokens resolved from `:root` rather than against hex
+ * strings, for the reason Stage 32 recorded: a test that hard-codes the
+ * colour is a second place the palette lives.
+ */
+test("E1 — the completion popup is painted from the app's own tokens", async ({ page }) => {
+  await connect(page, schemaBackend);
+  await offeringAgainst(page, "SELECT * FROM users WHERE ema");
+
+  const seen = await page.locator(POPUP).evaluate((el) => {
+    const root = getComputedStyle(document.documentElement);
+    const pop = getComputedStyle(el);
+    const paint = (v: string) => {
+      const probe = document.createElement("span");
+      probe.style.color = v;
+      document.body.append(probe);
+      const out = getComputedStyle(probe).color;
+      probe.remove();
+      return out;
+    };
+    const li = el.querySelector("li") as HTMLElement;
+    return {
+      bg: pop.backgroundColor,
+      raised: paint(root.getPropertyValue("--bg-raised").trim()),
+      borderWidth: pop.borderTopWidth,
+      border: pop.borderTopColor,
+      borderToken: paint(root.getPropertyValue("--border").trim()),
+      rowPadding: getComputedStyle(li).paddingTop,
+    };
+  });
+
+  expect(seen.bg).toBe(seen.raised);
+  expect(seen.border).toBe(seen.borderToken);
+  // The default has none at all on a dark theme, so this is the assertion that
+  // would have failed before.
+  expect(parseFloat(seen.borderWidth)).toBeGreaterThan(0);
+  // Against the stock `1px 3px`.
+  expect(parseFloat(seen.rowPadding)).toBeGreaterThanOrEqual(3);
+});
+
+test("E1 — the selected row uses the accent, not CodeMirror's own blue", async ({ page }) => {
+  await connect(page, schemaBackend);
+  await offeringAgainst(page, "SELECT * FROM users WHERE ema");
+
+  const seen = await page.locator(`${POPUP} li[aria-selected]`).evaluate((el) => {
+    const probe = document.createElement("span");
+    probe.style.color = getComputedStyle(document.documentElement)
+      .getPropertyValue("--accent")
+      .trim();
+    document.body.append(probe);
+    const accent = getComputedStyle(probe).color;
+    probe.remove();
+    return { bg: getComputedStyle(el).backgroundColor, accent };
+  });
+  // The stock dark selection is #347, which is not this app's accent.
+  expect(seen.bg).toBe(seen.accent);
+});
+
+// ----------------------------------------------------------- Stage 38, E4
+
+/**
+ * **The database-wide fallback waits for a second character** (E4).
+ *
+ * With no table named, the source offered every column of the database on the
+ * first keystroke. One letter against a real schema is a list whose first page
+ * is noise however it is sorted, and no ranking rescues that.
+ *
+ * Typed rather than asked for with Ctrl+Space: explicit means "show me
+ * everything" and deliberately bypasses this gate, so a test that pressed it
+ * would measure nothing.
+ */
+test("E4 — one character offers no columns when the statement names no table", async ({ page }) => {
+  await connect(page, schemaBackend);
+  await expect.poll(async () => commandNames(page)).toContain("schema_names");
+  const cm = page.locator("#editor .cm-content");
+  await cm.click();
+  await page.keyboard.press("Control+a");
+  await page.keyboard.press("Delete");
+
+  // One character, no table named, no Ctrl+Space.
+  await cm.pressSequentially("SELECT e");
+  await page.waitForTimeout(250);
+  const one = (await page.locator(`${POPUP} li`).allInnerTexts()).join(" ");
+  // `email` belongs to `users`, and our source tags a column with its table.
+  expect(one).not.toContain("users");
+
+  // A second character, and it answers.
+  await cm.pressSequentially("m");
+  await expect(page.locator(POPUP)).toBeVisible();
+  await expect
+    .poll(async () => (await page.locator(`${POPUP} li`).allInnerTexts()).join(" "))
+    .toContain("users");
+});
+
+test("E4 — Ctrl+Space still answers on one character, because it was asked", async ({ page }) => {
+  await connect(page, schemaBackend);
+  await offeringAgainst(page, "SELECT e");
+  expect((await offered(page)).join(" ")).toContain("users");
+});
+
+// ----------------------------------------------------------- Stage 38, E5
+
+/**
+ * **Ties break on length, not the alphabet** (E5).
+ *
+ * CodeMirror sorts by match score and then by `compareCompletions`, which
+ * defaults to `localeCompare`. So among equally good matches you got the
+ * alphabet, which knows nothing about what you were typing toward.
+ *
+ * The fixture is chosen so the two rules disagree: both columns match `a` at
+ * the start, so the scores are equal, and `aa_long_name` sorts *before* `ab`
+ * alphabetically while being six times longer. Of two names that match
+ * equally well, the shorter is the one you were more likely reaching for.
+ */
+test("E5 — of two equal matches the shorter name is offered first", async ({ page }) => {
+  await connect(page, {
+    ...schemaBackend,
+    schema_names: () => ({ users: ["ab", "aa_long_name"] }),
+  });
+  await offeringAgainst(page, "SELECT * FROM users WHERE a");
+
+  const list = (await offered(page)).map((l) => l.split("\n")[0].trim());
+  const ab = list.findIndex((l) => l.startsWith("ab"));
+  const long = list.findIndex((l) => l.startsWith("aa_long_name"));
+  expect(ab).toBeGreaterThanOrEqual(0);
+  expect(long).toBeGreaterThanOrEqual(0);
+  // localeCompare would have put `aa_long_name` first.
+  expect(ab).toBeLessThan(long);
+});

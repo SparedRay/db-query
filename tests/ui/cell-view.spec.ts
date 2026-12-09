@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { calls, connect, rowsResult } from "./harness";
+import { calls, connect, rowsResult, runAll } from "./harness";
 
 /**
  * Right-click a cell -> "Open in full view".
@@ -21,7 +21,7 @@ async function openViewer(page: Page, cell: string) {
 
 async function show(page: Page, rows: unknown[][], cols = [{ name: "v" }]) {
   await connect(page, { run_script: () => rowsResult(cols, rows) });
-  await page.click("#btn-run-all");
+  await runAll(page);
   await expect(page.locator("table.rs")).toBeVisible();
 }
 

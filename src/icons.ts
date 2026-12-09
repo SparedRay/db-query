@@ -81,7 +81,28 @@ export type IconName =
   // triangle, which would read as "run the editor's query" — the button is
   // about *files*, and the page behind the mark is the part that says so.
   | "run-files"
-  | "close";
+  | "close"
+  // Stage 38. The editor head and the result bar, where every control now
+  // carries a glyph and the word beside it is a preference. Drawn on the same
+  // 16-unit grid as the rest so they share a box with the tree's icons and
+  // inherit the theme the same way.
+  //
+  // `run` and `runAll` are filled rather than stroked: a 10px outlined
+  // triangle at 1.3 stroke is mostly hole, and these two are the controls a
+  // person aims at most.
+  | "run"
+  | "runAll"
+  | "cancel"
+  | "format"
+  // A stopwatch, not a trace with a spike — `workload` is already that, and
+  // two icons meaning "measurement" would be worse than one being less apt.
+  | "diagnose"
+  | "autoLimit"
+  | "lint"
+  | "wrap"
+  | "timeout"
+  | "copy"
+  | "export";
 
 /**
  * Path markup per icon, on a 16×16 grid.
@@ -184,6 +205,28 @@ const PATHS: Record<IconName, string> = {
     '<path d="M3.2 11.2h3.3"/>' +
     '<path d="M8.6 10.1l3.9 2.2-3.9 2.2z" fill="currentColor"/>',
   close: '<path d="M4.4 4.4l7.2 7.2M11.6 4.4l-7.2 7.2"/>',
+
+  // --- Stage 38: the editor head and the result bar.
+  run: '<path d="M5 3.5L12.5 8 5 12.5z" fill="currentColor" stroke="none"/>',
+  runAll:
+    '<path d="M2.5 4L7.5 8l-5 4z" fill="currentColor" stroke="none"/>' +
+    '<path d="M8.5 4L13.5 8l-5 4z" fill="currentColor" stroke="none"/>',
+  // A square, which is what a stop control is everywhere. An X here would
+  // read as "close", which is what `close` is for.
+  cancel: '<rect x="4.5" y="4.5" width="7" height="7" rx="1" fill="currentColor" stroke="none"/>',
+  format: '<path d="M3 4.5h10M3 8h6.5M3 11.5h8.5"/>',
+  diagnose: '<circle cx="8" cy="9.2" r="4.6"/><path d="M8 6.4v2.8l1.9 1.2"/><path d="M6.4 2.9h3.2"/>',
+  // Rows, the middle one short, and a bar where the rest was cut off.
+  autoLimit: '<path d="M3 4.5h10M3 8h6M3 11.5h10"/><path d="M12.4 6.4v3.2"/>',
+  // The squiggle the linter actually draws under a problem, over a line of
+  // text — so the control looks like its effect.
+  lint: '<path d="M3.5 5h9"/><path d="M3 10.8q1.3-2 2.6 0t2.6 0 2.6 0"/>',
+  wrap: '<path d="M3 4.5h10"/><path d="M3 8.6h6.4a2.4 2.4 0 010 4.8H6.6"/><path d="M8.2 11.6L6.3 13.4l1.9 1.8"/>',
+  timeout: '<circle cx="8" cy="8.6" r="5"/><path d="M8 5.6v3l2 1.2"/>',
+  copy:
+    '<rect x="5.6" y="5.6" width="7.8" height="7.8" rx="1.3"/>' +
+    '<path d="M10.6 5.6v-2.1a1 1 0 00-1-1H3.6a1 1 0 00-1 1v6a1 1 0 001 1h2"/>',
+  export: '<path d="M8 10.4V2.6"/><path d="M4.9 5.7L8 2.6l3.1 3.1"/><path d="M3 10.4v2.6a1 1 0 001 1h8a1 1 0 001-1v-2.6"/>',
 };
 
 const SVG_NS = "http://www.w3.org/2000/svg";

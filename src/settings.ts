@@ -32,6 +32,18 @@ export interface Settings {
   /** Which syntax palette the editor uses. Composes with `theme` rather than
    *  replacing it: each preset is written for both grounds. */
   editorTheme: EditorTheme;
+  /**
+   * Whether the chrome's buttons show their names beside their icons
+   * (Stage 38 D5).
+   *
+   * **The icon is never optional; the word is.** And the preference hides what
+   * a control is *called*, never a word that says what it will *do*: with this
+   * off and Diagnose on, the run button still reads "Diagnose" in the warning
+   * colour, because Stage 35 decided the mode must be legible on the control
+   * that acts. The output view segments keep their words too — they are a tab
+   * set carrying counts, not named buttons.
+   */
+  showLabels: boolean;
   /** Defaults applied at boot to the controls in the editor header. */
   autoLimit: boolean;
   lint: boolean;
@@ -114,6 +126,7 @@ export const DEFAULTS: Settings = {
   fontFamily: DEFAULT_MONO,
   fontSize: 12,
   editorTheme: "default",
+  showLabels: true,
   autoLimit: true,
   lint: true,
   wrapText: true,
@@ -294,6 +307,7 @@ export function load(): Settings {
     editorTheme: EDITOR_THEMES.some((t) => t.value === o.editorTheme)
       ? (o.editorTheme as EditorTheme)
       : DEFAULTS.editorTheme,
+    showLabels: typeof o.showLabels === "boolean" ? o.showLabels : DEFAULTS.showLabels,
     autoLimit: typeof o.autoLimit === "boolean" ? o.autoLimit : DEFAULTS.autoLimit,
     lint: typeof o.lint === "boolean" ? o.lint : DEFAULTS.lint,
     wrapText: typeof o.wrapText === "boolean" ? o.wrapText : DEFAULTS.wrapText,

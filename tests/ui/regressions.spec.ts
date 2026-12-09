@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { commandNames, connect, installBackend, openDatabase, rowsResult, schemaBackend, visit } from "./harness";
+import { commandNames, connect, installBackend, openDatabase, rowsResult, schemaBackend, visit, runAll } from "./harness";
 
 /**
  * Every bug in this file was shipped, found by hand, and fixed before a stage
@@ -35,11 +35,11 @@ test("a running tab shows Running, never its previous result", async ({ page }) 
     },
   });
 
-  await page.click("#btn-run-all");
+  await runAll(page);
   await expect(page.locator("table.rs")).toBeVisible();
 
   // Start a second run that will not finish, then look at the tab.
-  await page.click("#btn-run-all");
+  await runAll(page);
   await expect(page.locator("#grid")).toContainText(/Running/);
   await expect(page.locator("table.rs")).toHaveCount(0);
 
@@ -182,7 +182,7 @@ test("connecting creates the first tab", async ({ page }) => {
 /** Found by the first UI test ever run here. */
 test("copy and export disable themselves when the results are replaced by a message", async ({ page }) => {
   await connect(page, { run_script: () => rowsResult([{ name: "n" }], [["x"]]) });
-  await page.click("#btn-run-all");
+  await runAll(page);
   await expect(page.locator("#btn-copy")).toBeEnabled();
 
   // An error result replaces the grid; there is now nothing to copy.
@@ -212,7 +212,7 @@ test("a statement error shows the message and disables copy", async ({ page }) =
       timedOut: false,
     }),
   });
-  await page.click("#btn-run-all");
+  await runAll(page);
   await expect(page.locator("#grid")).toContainText(/Unknown column/);
   await expect(page.locator("#btn-copy")).toBeDisabled();
 });
@@ -254,7 +254,7 @@ test("a column selection survives a tab switch", async ({ page }) => {
   await connect(page, {
     run_script: () => rowsResult([{ name: "a" }, { name: "b" }], [["1", "2"]]),
   });
-  await page.click("#btn-run-all");
+  await runAll(page);
   await page.locator('th[data-col="0"]').click();
   await expect(page.locator("#btn-copy")).toHaveText(/1 column/);
 
@@ -270,7 +270,7 @@ test("clicking the only selected column clears the selection", async ({ page }) 
   await connect(page, {
     run_script: () => rowsResult([{ name: "a" }, { name: "b" }], [["1", "2"]]),
   });
-  await page.click("#btn-run-all");
+  await runAll(page);
   await page.locator('th[data-col="0"]').click();
   await expect(page.locator("#btn-copy")).toHaveText(/1 column/);
   await page.locator('th[data-col="0"]').click();
@@ -283,7 +283,7 @@ test("the selection highlight survives scrolling", async ({ page }) => {
   await connect(page, {
     run_script: () => rowsResult([{ name: "id", sqlType: "INT" }], many),
   });
-  await page.click("#btn-run-all");
+  await runAll(page);
   await page.locator('th[data-col="0"]').click();
 
   await page.locator("#grid").evaluate((el) => (el.scrollTop = 3000));
@@ -299,7 +299,7 @@ test("Escape clears the selection", async ({ page }) => {
   await connect(page, {
     run_script: () => rowsResult([{ name: "a" }, { name: "b" }], [["1", "2"]]),
   });
-  await page.click("#btn-run-all");
+  await runAll(page);
   await page.locator('th[data-col="0"]').click();
   await expect(page.locator("#btn-copy")).toHaveText(/1 column/);
 
@@ -487,7 +487,7 @@ test("a result too big for the window scrolls, and stays on screen", async ({ pa
       ),
   });
   await openDatabase(page);
-  await page.click("#btn-run-all");
+  await runAll(page);
   await expect(page.locator("table.rs")).toBeVisible();
 
   const m = await fits(page);

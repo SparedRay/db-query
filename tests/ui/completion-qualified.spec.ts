@@ -289,3 +289,57 @@ test("a qualifier that names nothing asks for nothing", async ({ page }) => {
   const after = (await calls(page)).filter((c) => c.cmd === "schema_names").length;
   expect(after).toBe(before);
 });
+
+// ----------------------------------------------------------- Stage 38, E3
+
+/**
+ * **The keystroke that asked is no longer too early** (E3).
+ *
+ * `columnsInScope` reports a qualifier it cannot answer and returns null, and
+ * its own comment used to say "the keystroke that opened the popup is too
+ * early; the next one has it". That was the complaint, not the design: typing
+ * `archive_2025.` offered nothing until you typed another character.
+ *
+ * Now a schema landing while a popup is open re-asks the sources. The gate
+ * below holds the fetch open so the two moments are separate and the test can
+ * tell them apart — and **no key is pressed between them**, which is the whole
+ * assertion.
+ */
+test("E3 — the dot alone asks, and the answer opens the popup with no further keystroke", async ({
+  page,
+}) => {
+  // The prefetch refuses, the way the existing "before it is loaded" test
+  // arranges it, so the catch-up load is not a duplicate of something already
+  // in flight when the dot asks for it.
+  let allow = false;
+  await connect(page, {
+    ...backend({
+      schema_names: (a: Record<string, unknown>) => {
+        const db = a.db as string;
+        if (db === "archive_2025") {
+          if (!allow) throw new Error("not yet");
+          return { shipments: ["id", "carrier"] };
+        }
+        return (schemaBackend.schema_names as (x: unknown) => unknown)(a);
+      },
+    }),
+  });
+  await expect
+    .poll(async () => (await calls(page)).filter((c) => c.cmd === "schema_names").length)
+    .toBeGreaterThan(1);
+
+  allow = true;
+
+  const cm = page.locator("#editor .cm-content");
+  await cm.click();
+  await page.keyboard.press("Control+a");
+  await page.keyboard.press("Delete");
+  // **The dot and nothing else, and no Ctrl+Space.** Pressing it would force a
+  // popup open and make this pass whether or not the dot asks anything —
+  // which is what an earlier version of this test did, and the falsification
+  // caught it: it passed with the fix removed.
+  await cm.pressSequentially("SELECT * FROM archive_2025.");
+
+  const listed = () => page.locator(".cm-tooltip-autocomplete li").allInnerTexts();
+  await expect.poll(async () => (await listed()).join(" ")).toContain("shipments");
+});

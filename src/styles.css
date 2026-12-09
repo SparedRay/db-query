@@ -710,6 +710,149 @@ button.mini {
   cursor: pointer;
 }
 button.mini:hover:not(:disabled) { background: var(--btn-bg-hover); }
+
+/* --- Stage 38: an icon always, the word by preference ---------------------
+   Every button in the chrome now leads with a glyph, so `.mini` has to be a
+   row rather than a line of text. `gap` rather than a margin on the svg: a
+   button whose label is hidden must not keep the space where the word was. */
+button.mini.labelled { display: inline-flex; align-items: center; gap: 5px; }
+.mini svg { width: 12px; height: 12px; display: block; flex: none; }
+
+/* `display: none`, not `visibility` or a width of zero: the button has to
+   close up around the missing word, which is the whole point of the
+   preference.
+
+   **`.btn-label` is a NAME, never a STATE.** The run button's "Diagnose" is
+   not wrapped in this class, so it survives here — Stage 35 decided the mode
+   must be legible on the control that acts, and a preference that could hide
+   it would reopen that. Same for the output view counts. If you find yourself
+   wrapping a word that says what a control will *do*, it does not belong in
+   this class. */
+#app[data-labels="off"] .btn-label { display: none; }
+
+/* With no word to sit beside, the glyph gets a tighter box rather than a pill
+   with a drawing rattling around in it.
+
+   `.labelled` is set in `main.ts` by the same table that prepends the icons,
+   so exactly the buttons that have a hideable word get this and no other
+   `.mini` in the app is narrowed. It was briefly written as
+   `:not(:has(> .btn-label))`, which never fired — the span is still in the DOM
+   when it is `display: none`, so the `:has` matched either way — and would
+   have leaned on `:has` support in WebKitGTK for nothing. */
+#app[data-labels="off"] button.mini.labelled { padding: 3px 6px; }
+
+/* The word that says what a control will *do*, as opposed to what it is
+   called. Deliberately NOT `.btn-label`, so the Show labels preference cannot
+   reach it: with labels off and Diagnose on, the run button is a glyph and the
+   word "Diagnose". It inherits `.diagnosing`'s colour from the button, so
+   there is no second place to keep the warning hue in step. */
+.btn-state { white-space: nowrap; }
+
+/* --- Stage 38: a toggle that looks like the button it acts as -------------
+   The input stays the state and stays a real checkbox — label-wrapped, so a
+   click anywhere on it toggles, and the keyboard and screen readers get a
+   checkbox rather than a button pretending to be one. It is laid over the
+   paint at zero opacity instead of `hidden`, because a hidden input is not
+   focusable and not clickable, and `hidden` would have made every
+   `page.check()` in the suite fail for a purely visual change. */
+.tgl-btn { position: relative; display: inline-flex; }
+.tgl-btn > input {
+  position: absolute; inset: 0; width: 100%; height: 100%;
+  margin: 0; opacity: 0; cursor: pointer;
+}
+/* The paint, for every `.tgl` and not only the ones inside a `.tgl-btn`.
+   Scoping these to `.tgl-btn` left the Timeout field's own `.tgl` with no
+   rules at all — including no size on its glyph, so the SVG rendered at the
+   default replaced-element box and made the control 55px tall, which in turn
+   dragged the whole head to two rows. An unsized inline SVG is never
+   invisible; it is enormous. */
+.tgl {
+  display: inline-flex; align-items: center; gap: 5px;
+  /* `inherit`, so `.toggle.on` and `.toggle.suspended` still reach the paint
+     from the label above rather than needing a copy of each rule here. */
+  color: inherit;
+  background: var(--btn-bg); border: 1px solid var(--border);
+  border-radius: 4px; padding: 3px 9px; font-size: 12px; white-space: nowrap;
+}
+.tgl svg { width: 12px; height: 12px; display: block; flex: none; }
+.tgl-btn > input:checked + .tgl {
+  background: var(--btn-bg-hover); border-color: var(--border-dashed-hover);
+  color: var(--fg-strong);
+}
+.tgl-btn > input:disabled + .tgl { opacity: .45; cursor: default; }
+/* The focus ring has to be drawn on the paint, since the thing being focused
+   is invisible. Without this the keyboard loses the control entirely. */
+.tgl-btn > input:focus-visible + .tgl {
+  outline: 2px solid var(--accent); outline-offset: 1px;
+}
+/* The mode wears the warning colour on the control that sets it, as well as
+   on the button it changes. */
+#lbl-diagnose > input:checked + .tgl {
+  border-color: var(--warn-fg); color: var(--warn-fg);
+}
+#app[data-labels="off"] .tgl-btn .tgl { padding: 3px 6px; }
+
+/* Timeout: the field sits inside the paint, so the clock, the number and the
+   `s` read as one control rather than three things that happen to be adjacent. */
+.tgl-field .tgl { gap: 4px; }
+.tgl-field .num { width: 40px; }
+
+/* The rule between groups. A FIXED height, not `align-self: stretch`: stretch
+   made it as tall as the tallest control on the line, so one over-tall control
+   grew the rule, which grew the line, which is a loop with no reason to stop.
+   18px is the height of the controls it divides. */
+.head-rule {
+  width: 1px; height: 18px; margin: 0 2px;
+  background: var(--border); flex: 0 0 auto;
+}
+
+/* --- Stage 38: one slot, two actions ------------------------------------
+   A face and a caret, joined so they read as one control. The seam is the
+   caret's left border, so there is one line between them rather than two
+   adjacent borders making a 2px rule. */
+.split { position: relative; display: inline-flex; flex: 0 0 auto; }
+.split .split-face { border-radius: 4px 0 0 4px; border-right: none; }
+.split .split-caret { border-radius: 0 4px 4px 0; padding: 3px 6px; }
+.split .split-caret svg { transition: transform .12s ease; }
+.split .split-caret[aria-expanded="true"] svg { transform: rotate(180deg); }
+/* Cancel takes the whole slot, so the controls after it do not move when a
+   query starts.
+
+   **The face keeps its box and loses its paint.** `min-width: 100%` on Cancel
+   was circular — with the face removed from layout the slot collapses to
+   Cancel, so 100% resolved to Cancel's own width and the row still moved by
+   80px. So the face and its caret go `visibility: hidden`, which keeps the
+   slot exactly as wide as it was, and Cancel is laid over it. */
+.split.running > .split-face,
+.split.running > .split-caret { visibility: hidden; }
+.split > #btn-cancel { border-radius: 4px; justify-content: center; }
+.split.running > #btn-cancel { position: absolute; inset: 0; }
+/* **`fixed`, not `absolute`, and placed from script.**
+   An absolutely positioned popover is clipped by the nearest ancestor with
+   non-visible overflow, and both of these have several: `.pane-head` carries
+   `overflow-x: auto` for the case where wrapping has run out of room — and a
+   non-visible value on one axis forces the other to `auto` — while
+   `#editor-pane` and `#results-pane` are both `overflow: hidden`. So the menus
+   were rendered, correctly sized, and clipped out of view. Viewport
+   coordinates are the only placement nothing can clip; `setMenuOpen` sets
+   them. */
+.run-pop {
+  position: fixed; z-index: 60;
+  padding: 4px; display: flex; flex-direction: column; gap: 2px;
+  background: var(--bg-raised); border: 1px solid var(--border); border-radius: 4px;
+  box-shadow: 0 8px 24px var(--shadow);
+}
+.run-pop-item {
+  display: flex; align-items: center; gap: 6px; white-space: nowrap;
+  background: none; border: none; border-radius: 3px;
+  padding: 4px 8px; font: inherit; font-size: 12px; color: var(--fg);
+  text-align: left; cursor: pointer;
+}
+.run-pop-item:hover:not(:disabled) { background: var(--bg-hover); }
+.run-pop-item:disabled { opacity: .45; cursor: default; }
+.run-pop-item svg { width: 12px; height: 12px; display: block; flex: none; }
+.run-pop-item.diagnosing { color: var(--warn-fg); }
+
 button.mini:disabled { opacity: .45; cursor: default; }
 button.mini.danger { border-color: var(--danger); color: var(--danger-fg); }
 /* Available always, urged only when something asked for it — a failed
@@ -801,6 +944,86 @@ input.num {
   color: var(--fg); font: 12px system-ui, sans-serif; border-radius: 4px;
 }
 .cm-diagnostic { padding: 4px 8px; }
+
+/* --- Stage 38: the completion popup (E1, E2) ----------------------------
+   Nothing styled this. The only themed CodeMirror tooltip was the linter's
+   above, so the popup rendered in the library's own defaults — read from
+   `@codemirror/autocomplete` 6.20.3, those are `background: #333338` and
+   `color: white` with **no border at all** (the bordered variant is
+   `&light` only), rows at `padding: 1px 3px` with `line-height: 1.2`, and a
+   selected row of `#347`. On this app's dark theme that is a borderless grey
+   slab with one pixel of breathing room per row, in a colour the app does not
+   use anywhere.
+
+   Every value here is a token the stylesheet already defines, for the reason
+   Stage 32 recorded: a component that writes its own hex values is a second
+   theme to keep in step, and it will drift. */
+.cm-tooltip.cm-tooltip-autocomplete {
+  background: var(--bg-raised);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  box-shadow: 0 8px 24px var(--shadow);
+  color: var(--fg);
+  overflow: hidden;
+}
+.cm-tooltip-autocomplete > ul {
+  font: 12px var(--mono);
+  /* 320 rather than the default 250: an identifier plus the table it belongs
+     to does not fit in 250px, and the result was an ellipsis in the middle of
+     the thing you were trying to read. */
+  min-width: 320px;
+  max-width: min(560px, 90vw);
+  /* The default is 10em against a line-height of 1.2 — about eight rows. With
+     rows this size that is a letterbox; 16em is a dozen. */
+  max-height: 16em;
+}
+/* **The doubled class is deliberate.** CodeMirror injects its base theme as a
+   runtime stylesheet, so an author rule of equal specificity loses the tie on
+   source order — `padding: 1px 3px` and a selected row of `#347` both won
+   against the obvious selector here. Its own selector is
+   `.cm-tooltip.cm-tooltip-autocomplete > ul > li` — two classes — so matching
+   that and repeating one of them makes three, which is the smallest thing
+   that settles it. Repeating a class only once was not enough and the test
+   said so: two classes against two is still a tie, and a tie goes to whoever
+   was inserted last. `!important` would also work and would say less. */
+.cm-tooltip.cm-tooltip-autocomplete.cm-tooltip-autocomplete > ul > li {
+  display: flex; align-items: center; gap: 8px;
+  /* Against the default `1px 3px`. A name you are about to click is a target,
+     not a sliver. */
+  padding: 4px 9px;
+  line-height: 1.5;
+  color: var(--fg);
+}
+.cm-tooltip-autocomplete.cm-tooltip-autocomplete > ul > li[aria-selected] {
+  background: var(--accent);
+  color: var(--on-accent);
+}
+/* The table a column belongs to, which `columnsInScope` sets as `detail`.
+   Right-aligned and quiet: it answers "which one is this" without competing
+   with the name for the eye. */
+.cm-completionDetail {
+  margin-left: auto;
+  font: 11px system-ui, sans-serif;
+  font-style: normal;
+  color: var(--fg-dim);
+  flex: none;
+}
+li[aria-selected] .cm-completionDetail { color: var(--on-accent); opacity: .85; }
+/* The matched run, which CodeMirror marks for us and nothing was drawing. */
+.cm-completionMatchedText {
+  text-decoration: none;
+  font-weight: 700;
+  color: var(--fg-strong);
+}
+li[aria-selected] .cm-completionMatchedText { color: var(--on-accent); }
+/* The kind of thing being offered, as one quiet letterform rather than an
+   icon set: `property` for a column, `keyword`, `type`, `table`. */
+.cm-completionIcon { width: 11px; text-align: center; opacity: .75; flex: none; }
+.cm-completionIcon-property { color: var(--syn-name); }
+.cm-completionIcon-keyword { color: var(--syn-keyword); }
+.cm-completionIcon-type { color: var(--syn-type); }
+.cm-completionIcon-table, .cm-completionIcon-class { color: var(--syn-function); }
+li[aria-selected] .cm-completionIcon { color: var(--on-accent); }
 .cm-gutter-lint { width: 12px; }
 
 /* `hidden` must actually hide.
@@ -1296,12 +1519,12 @@ table.rs tr:hover td { background: var(--bg-row-hover); }
   border-top: 1px solid var(--border); background: var(--chip-bg);
 }
 .result-actions { display: flex; gap: 6px; padding: 0 10px; flex: 0 0 auto; }
-.result-actions button {
-  padding: 3px 9px; border-radius: 4px; border: 1px solid var(--border);
-  background: var(--btn-bg); color: var(--fg); cursor: pointer; font-size: 11.5px;
-}
-.result-actions button:disabled { opacity: .45; cursor: default; }
-.result-actions button:hover:not(:disabled) { background: var(--btn-bg-hover); }
+/* No `.result-actions button` rule. There was one, and it repeated every
+   declaration of `button.mini` — padding, radius, border, fill, hover,
+   disabled — differing only in `font-size: 11.5px` against 12px. So these four
+   buttons were a touch smaller than every other button in the app, and the two
+   rules were one edit away from drifting further. They carry `.mini` now, like
+   every other button in the chrome, and this is the only button recipe. */
 
 .status {
   flex: 0 0 auto; display: flex; align-items: center; gap: 12px; flex-wrap: wrap;

@@ -84,6 +84,7 @@ import {
   createEditor, cursorByteOffset, docText, insertAtCursor, refreshLint, replaceRange,
   selectedText,
   selectRange, setDialect, setEditorTheme, setLineWrapping, setLinting, setPlainToml, setSchema,
+  refreshCompletionIfOpen,
   setSchemaLoader,
 } from "./editor";
 
@@ -101,6 +102,11 @@ const els = {
   blankBody: $<HTMLElement>("blank-body"),
   btnRun: $<HTMLButtonElement>("btn-run"),
   btnRunAll: $<HTMLButtonElement>("btn-run-all"),
+  btnRunMore: $<HTMLButtonElement>("btn-run-more"),
+  runPop: $<HTMLElement>("run-pop"),
+  runSplit: $<HTMLElement>("run-split"),
+  btnCopyMore: $<HTMLButtonElement>("btn-copy-more"),
+  copyPop: $<HTMLElement>("copy-pop"),
   btnCancel: $<HTMLButtonElement>("btn-cancel"),
   btnSchema: $<HTMLButtonElement>("btn-schema"),
   btnSqlfiles: $<HTMLButtonElement>("btn-sqlfiles"),
@@ -293,6 +299,7 @@ const els = {
   setFontSize: $<HTMLInputElement>("set-font-size"),
   setEditorColours: $<HTMLSelectElement>("set-editor-colours"),
   setAutoLimit: $<HTMLInputElement>("set-autolimit"),
+  setLabels: $<HTMLInputElement>("set-labels"),
   setLint: $<HTMLInputElement>("set-lint"),
   setTimeout: $<HTMLInputElement>("set-timeout"),
   setBrowse: $<HTMLInputElement>("set-browse"),
@@ -467,6 +474,10 @@ function pushSchema(db: string | null) {
     escaped[esc(database)] = inner;
   }
   setSchema(view, escaped as SQLNamespace, db ? esc(db) : undefined);
+  // A schema landing while the popup is open is the answer to a question
+  // somebody has already asked, so ask the sources again rather than making
+  // them type another character for it (Stage 38 E3).
+  refreshCompletionIfOpen(view);
 }
 
 function esc(name: string) {
@@ -674,9 +685,19 @@ function syncBusy() {
   const tab = tabs?.active();
   const busy = tab?.busy ?? false;
   const runnable = !!tab && tab.kind === "sql";
-  els.btnRun.disabled = busy || !connected || !runnable;
-  els.btnRunAll.disabled = busy || !connected || !runnable;
+  const stop = busy || !connected || !runnable;
+  els.btnRun.disabled = stop;
+  els.btnRunAll.disabled = stop;
+  // The caret can only offer what the face could do, so it goes with it.
+  els.btnRunMore.disabled = stop;
   els.btnCancel.hidden = !busy;
+  // Cancel stands in for the face, so the face and its caret step aside
+  // rather than making room — which is what used to shift every control
+  // after them the moment a query started. A class, because the face has to
+  // keep its box: see the `.split.running` rules.
+  els.runSplit.classList.toggle("running", busy);
+  // A menu left open over a button that has just gone away.
+  if (busy) setMenuOpen(els.btnRunMore, els.runPop, false);
   syncConnLabel();
 }
 
@@ -1313,6 +1334,41 @@ for (const [el, name] of [
   el.append(icon(name));
 }
 
+// And the editor head and the result bar (Stage 38 D5). Prepended rather than
+// appended, because the glyph leads and the word — which a preference may take
+// away — follows it.
+for (const [el, name] of [
+  [els.btnRun, "run"],
+  [els.btnRunAll, "runAll"],
+  [els.btnCancel, "cancel"],
+  [els.btnFormat, "format"],
+  [els.btnCopy, "copy"],
+  [els.btnCopyHead, "copy"],
+  [els.btnExport, "export"],
+  [els.btnCloseResults, "close"],
+  [els.btnRunMore, "chevron"],
+  [els.btnCopyMore, "chevron"],
+] as const) {
+  el.prepend(icon(name));
+  // Marks the buttons whose word the preference may take away, so the CSS can
+  // tighten exactly those and nothing else.
+  el.classList.add("labelled");
+}
+
+// The head's toggles. The glyph goes inside `.tgl`, which is the paint — not
+// on the label, which is only a hit target — so it sits beside the word and
+// inside the border.
+for (const [id, name] of [
+  ["chk-diagnose", "diagnose"],
+  ["chk-autolimit", "autoLimit"],
+  ["chk-lint", "lint"],
+  ["chk-wrap", "wrap"],
+  ["num-timeout", "timeout"],
+] as const) {
+  const paint = document.getElementById(id)?.closest("label")?.querySelector(".tgl");
+  paint?.prepend(icon(name));
+}
+
 // And every control in a dock head (§6.16). The same table, for the same
 // reason: the drawing lives in `icons.ts`, the markup is an empty button, and
 // nothing here can drift from the rail above — a dock's close control and the
@@ -1893,10 +1949,16 @@ function refreshExportBar() {
   const data = results.selectedData();
   const has = data !== null;
   els.btnCopy.disabled = !has;
+  els.btnCopyMore.disabled = !has;
   els.btnCopyHead.disabled = !has;
   els.btnExport.disabled = !has;
   const what = describeSelection();
-  els.btnCopy.textContent = what ? `Copy ${what}` : "Copy";
+  // Into the label span, not the button. `btnCopy.textContent = ...` deleted
+  // every child the button had — which cost nothing while it held one word,
+  // and silently removed the glyph the moment it had one. The same mistake
+  // `paintRunMode` was making; see `setIcon` there.
+  const copyLabel = els.btnCopy.querySelector<HTMLElement>(".btn-label");
+  if (copyLabel) copyLabel.textContent = what ? `Copy ${what}` : "Copy";
   els.btnCopy.title = what
     ? `Copy the selected ${what}, without headers (Ctrl+C)`
     : "Copy every row and column, without headers (Ctrl+C)";
@@ -1942,7 +2004,11 @@ async function copySelection(headers: boolean) {
 // column or a chat message is the common case, and a stray header row there is
 // something you have to notice and delete. Headers are the deliberate act.
 els.btnCopy.onclick = () => void copySelection(false);
-els.btnCopyHead.onclick = () => void copySelection(true);
+els.btnCopyHead.onclick = () => {
+  // Using a menu item closes the menu, which is what every menu does.
+  setMenuOpen(els.btnCopyMore, els.copyPop, false);
+  void copySelection(true);
+};
 els.btnExport.onclick = () => openExportDialog();
 
 function openExportDialog() {
@@ -2846,7 +2912,7 @@ async function prefetchSchemas(connectionId: string, run: number) {
  * are not prefetched. The keystroke that asked is too early to answer; the one
  * after it has the answer.
  */
-setSchemaLoader((name) => {
+setSchemaLoader((name, arrived) => {
   const connectionId = tabs?.active()?.connectionId ?? null;
   if (!connectionId || prefetchRun === 0) return;
   const entry = conns.get(connectionId);
@@ -2854,7 +2920,18 @@ setSchemaLoader((name) => {
   // query, and neither must a table alias that happens to look like a name.
   const db = entry?.databases.find((d) => d.toLowerCase() === name.toLowerCase());
   if (!db || loaded(db)) return;
-  void loadDatabase(connectionId, db, entry?.capabilities?.bulkColumns ?? false, prefetchRun);
+  // `loadDatabase` installs the schema before it resolves and answers whether
+  // it did the loading. A false means another load was already in flight for
+  // that database — the prefetch, usually — and that one's own `pushSchema`
+  // calls `refreshCompletionIfOpen`, so the popup is still served.
+  void loadDatabase(
+    connectionId,
+    db,
+    entry?.capabilities?.bulkColumns ?? false,
+    prefetchRun,
+  ).then((ok) => {
+    if (ok) arrived();
+  });
 });
 
 /**
@@ -2871,14 +2948,48 @@ function diagnoseMode(): boolean {
   return els.diagnoseToggle.checked && !els.diagnoseToggle.disabled;
 }
 
+/** Swap a control's glyph, leaving its word and its shortcut alone. */
+function setIcon(el: HTMLElement, name: IconName) {
+  const existing = el.querySelector("svg[data-icon]");
+  if (existing) existing.replaceWith(icon(name));
+  else el.prepend(icon(name));
+}
+
+/**
+ * One run control's face, for the mode it is in (Stage 38).
+ *
+ * **Rebuilt, not overwritten.** This was `btnRun.textContent = "Diagnose "`,
+ * which was fine while the button held nothing but a word — and silently
+ * deleted the glyph and the label span the moment it held either. The kbd was
+ * re-appended by hand afterwards, which is the tell: a function that has to
+ * put a child back is clobbering the ones it did not mean to.
+ *
+ * **The mode's word is a `.btn-state`, never a `.btn-label`.** The Show labels
+ * preference hides names and never states (D5), so "Diagnose" stays on the
+ * button with labels off while "Run" goes. That is the whole reason the two
+ * spans are separate rather than one span with its text rewritten.
+ */
+function paintRunFace(
+  btn: HTMLButtonElement,
+  on: boolean,
+  glyph: IconName,
+  mode: string,
+) {
+  setIcon(btn, on ? "diagnose" : glyph);
+  const label = btn.querySelector<HTMLElement>(".btn-label");
+  const state = btn.querySelector<HTMLElement>(".btn-state");
+  if (label) label.hidden = on;
+  if (state) {
+    state.textContent = mode;
+    state.hidden = !on;
+  }
+  btn.classList.toggle("diagnosing", on);
+}
+
 function paintRunMode() {
   const on = diagnoseMode();
-  els.btnRun.textContent = on ? "Diagnose " : "Run ";
-  els.btnRunAll.textContent = on ? "Diagnose all " : "Run all ";
-  els.btnRun.append(kbd("Ctrl+Enter"));
-  els.btnRunAll.append(kbd("Ctrl+Shift+Enter"));
-  els.btnRun.classList.toggle("diagnosing", on);
-  els.btnRunAll.classList.toggle("diagnosing", on);
+  paintRunFace(els.btnRun, on, "run", "Diagnose");
+  paintRunFace(els.btnRunAll, on, "runAll", "Diagnose all");
   els.diagnoseLabel.classList.toggle("on", on);
 
   // Suspended, not ignored: the checkbox stays where it was, keeps its state,
@@ -2891,12 +3002,6 @@ function paintRunMode() {
       ? "Suspended while diagnosing: measuring a statement the app rewrote measures the wrong statement"
       : "Append LIMIT 5000 to unbounded SELECTs";
   }
-}
-
-function kbd(text: string): HTMLElement {
-  const k = document.createElement("kbd");
-  k.textContent = text;
-  return k;
 }
 
 /** What the diagnosis view needs from the app around it. */
@@ -2975,10 +3080,12 @@ async function runStatementUnderCursor() {
 }
 
 els.btnRun.onclick = () => void runStatementUnderCursor();
-els.btnRunAll.onclick = () =>
+els.btnRunAll.onclick = () => {
+  setMenuOpen(els.btnRunMore, els.runPop, false);
   void (diagnoseMode()
     ? diagnose(docText(view), "Diagnose all")
     : run(docText(view), 0, "Run all"));
+};
 els.diagnoseToggle.onchange = () => paintRunMode();
 paintRunMode();
 els.btnCancel.onclick = async () => {
@@ -3697,6 +3804,11 @@ function applySettings() {
   els.lintOn.checked = settings.lint;
   els.wrapOn.checked = settings.wrapText;
   els.timeout.value = String(settings.timeoutSecs);
+  // Stage 38. An attribute, not a class per button: the CSS hides
+  // `.btn-label` under it, so turning this on or off costs one write and
+  // repaints nothing. A word that carries state is not a `.btn-label`, which
+  // is what keeps "Diagnose" on the run button in either mode.
+  els.app.dataset.labels = settings.showLabels ? "on" : "off";
   browseLimit = settings.browseLimit;
   // Via the existing helper, which owns the debounce bucket — reconfiguring
   // the linter behind its back would leave `appliedLintDelay` lying.
@@ -3959,6 +4071,7 @@ function openSettings() {
   els.setFontSize.value = String(settings.fontSize);
   els.setEditorColours.value = settings.editorTheme;
   els.setAutoLimit.checked = settings.autoLimit;
+  els.setLabels.checked = settings.showLabels;
   els.setLint.checked = settings.lint;
   els.setTimeout.value = String(settings.timeoutSecs);
   els.setBrowse.value = String(settings.browseLimit);
@@ -3983,6 +4096,7 @@ function commit() {
   settings.fontSize = Number(els.setFontSize.value) || settings.fontSize;
   settings.editorTheme = els.setEditorColours.value as EditorTheme;
   settings.autoLimit = els.setAutoLimit.checked;
+  settings.showLabels = els.setLabels.checked;
   settings.lint = els.setLint.checked;
   settings.timeoutSecs = Math.max(0, Number(els.setTimeout.value) || 0);
   settings.browseLimit = Math.max(1, Number(els.setBrowse.value) || 1);
@@ -4000,7 +4114,7 @@ function commit() {
 
 for (const el of [
   els.setFont, els.setFontSize, els.setEditorColours,
-  els.setAutoLimit, els.setLint, els.setTimeout, els.setBrowse,
+  els.setAutoLimit, els.setLabels, els.setLint, els.setTimeout, els.setBrowse,
   els.setFlywayPath, els.setInsertBatch,
 ]) {
   el.onchange = commit;
@@ -5602,6 +5716,69 @@ els.migPickerCaret.append(icon("chevron"));
 els.migReportCaret.append(icon("chevron"));
 els.btnMigrations.onclick = () => setMigOpen(!migOpen);
 els.migClose.onclick = () => setMigOpen(false);
+/**
+ * A split button's menu (Stage 38).
+ *
+ * **Three ways out**, taken from the migrations picker rather than invented:
+ * the caret itself, Escape from wherever focus ended up, and a click outside.
+ * A popover that closes only on its own button is a trap, and the first one
+ * written in this app learned that the hard way.
+ *
+ * Declared as a `function` and taking its elements as arguments rather than
+ * being a `const` per menu: `syncBusy` closes the run menu and runs during
+ * boot, before a `const` further down this file would be initialised — which
+ * is the trap `setDockFull`'s comment already records for the dock flags.
+ */
+function setMenuOpen(caret: HTMLButtonElement, pop: HTMLElement, open: boolean) {
+  pop.hidden = !open;
+  caret.setAttribute("aria-expanded", String(open));
+  if (!open) return;
+
+  // Placed in viewport coordinates, because the menu is `position: fixed` —
+  // see the `.run-pop` comment for why it has to be. Measured from the whole
+  // split rather than from the caret, so the menu hangs under the control it
+  // belongs to instead of under its right-hand sliver.
+  const slot = (caret.parentElement ?? caret).getBoundingClientRect();
+  pop.style.minWidth = `${Math.round(slot.width)}px`;
+  pop.style.left = `${Math.round(slot.left)}px`;
+  pop.style.top = `${Math.round(slot.bottom + 4)}px`;
+
+  // Then pulled back inside the window. Measured after placing rather than
+  // predicted, because the width depends on the longest item in it.
+  const EDGE = 8;
+  const box = pop.getBoundingClientRect();
+  const over = box.right - (window.innerWidth - EDGE);
+  if (over > 0) pop.style.left = `${Math.round(Math.max(EDGE, slot.left - over))}px`;
+  // And flipped above when there is no room below, which is the result bar's
+  // normal case: it sits at the bottom of the window.
+  if (box.bottom > window.innerHeight - EDGE) {
+    pop.style.top = `${Math.round(slot.top - box.height - 4)}px`;
+  }
+}
+
+function wireSplitMenu(caret: HTMLButtonElement, pop: HTMLElement) {
+  caret.onclick = () => setMenuOpen(caret, pop, pop.hidden);
+  // Fixed coordinates stop being right the moment the window changes shape.
+  // Closing rather than re-placing: the menu is one click from being reopened,
+  // and a popover that follows a resize is a thing to get subtly wrong.
+  window.addEventListener("resize", () => {
+    if (!pop.hidden) setMenuOpen(caret, pop, false);
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key !== "Escape" || pop.hidden) return;
+    setMenuOpen(caret, pop, false);
+    caret.focus();
+  });
+  document.addEventListener("mousedown", (e) => {
+    if (pop.hidden) return;
+    const target = e.target as Node;
+    if (!pop.contains(target) && !caret.contains(target)) setMenuOpen(caret, pop, false);
+  });
+}
+
+wireSplitMenu(els.btnRunMore, els.runPop);
+wireSplitMenu(els.btnCopyMore, els.copyPop);
+
 els.migPicker.onclick = () => setPickerOpen(els.migPickerPop.hidden);
 // Escape wherever focus is: after a click it is on the picker's own button,
 // not inside the popover.
