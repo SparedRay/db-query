@@ -285,7 +285,65 @@ Three falsifications, each by copying the file aside — never `git checkout`:
 * removing `rename_all_fields` failed the wire-shape test with `up_to` where
   `upTo` was expected.
 
-## 12. Still open
+## 12. Unrelated: the CI runner, and a correction to Stage 5
+
+Not part of this stage's subject, recorded here because
+[Stage 5](stage-5-packaging.md) is frozen and
+[CONVENTIONS.md](CONVENTIONS.md) says a superseded claim belongs in the
+current tracker.
+
+On **2026-12-08** GitHub published an `ubuntu26` runner image and
+`ubuntu-latest` began resolving to **Ubuntu 26.04**. The next morning the Linux
+CI job went red at its `System libraries` step, on code that had been green on
+2026-12-03 — three runs in a row, across two tags. Nothing in this repository
+had changed about it.
+
+The cause, from the archive rather than the log (the log needs admin rights):
+
+```
+mysql-client in the 26.04 archive:  8.4.13.1-0ubuntu0.26.04.1
+MySQL preinstalled on the image:    8.4.13  -0ubuntu0.26.04.2
+```
+
+Two different source versions. The metapackage wants
+`mysql-client-core-8.4 (= 8.4.13.1-…04.1)`; the image already has the
+`8.4.13-…04.2` build in place as part of `mysql-server-8.4`. apt cannot satisfy
+one without removing the other, so it reports unmet dependencies against
+**`mysql-server-8.4`**. The image's revision is newer while its upstream
+version is older, which is a transient inconsistency in the 26.04 archive and
+may well clear on its own — a good reason not to depend on it.
+
+**Stage 5 §"`mysql-client` added to the apt step"** is superseded. Its
+reasoning was right:
+
+> *"The seed step shells out to `mysql`; whether a runner image happens to ship
+> it is not something to depend on."*
+
+Installing it from apt only moved the dependency from the image to the
+archive. The seed now uses the **service container's own client** —
+`docker run --rm -i --network host mysql:8 mysql …` — which is what
+`mise.toml` already does locally, costs no pull because the service container
+has the image, and cannot drift from the server because it *is* the server's
+image. `mysql-client` has left the apt list.
+
+**Stage 5's `ci.yml`: `ubuntu-latest`** is superseded too: the Linux job pins
+`ubuntu-26.04`. Forward, not back — everything Tauri links is on 26.04
+(`libwebkit2gtk-4.1-dev` is 2.52.6 on both 24.04 and 26.04, `libsoup-3.0-dev`
+3.6.6, `libayatana-appindicator3-dev` 0.5.94) — and pinned, because an
+operating system should change on a commit and not overnight under a pipeline
+that releases are cut from. This is a different reason from the release job's
+`ubuntu-22.04` pin, which is about the `.deb`'s glibc floor (Stage 5 §"The
+Linux release job pins `ubuntu-22.04`"), and that one still stands.
+
+The Windows job is still `windows-latest` and carries the same risk.
+
+Verified locally rather than by pushing: the new seed command, run exactly as
+the workflow has it, against the podman fixture — exit 0, `poc` 6 tables,
+`poc_wide` 75 — followed by the 79 live MySQL tests, all passing. The client in
+the container reported server 8.4.11 over `--network host`, which is the
+service's own image.
+
+## 13. Still open
 
 **E7 — nothing has been confirmed by use.** Every milestone above is held by a
 test, and what a test cannot answer is whether a five-step plan reads as a

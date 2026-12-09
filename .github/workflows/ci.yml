@@ -28,7 +28,17 @@ env:
 jobs:
   linux:
     name: Linux — check, unit, live MySQL, UI (both engines)
-    runs-on: ubuntu-latest
+    # **Pinned, and the pin is the point.** `ubuntu-latest` became Ubuntu 26.04
+    # on 2026-12-08 and this job went red the next morning, on code that had
+    # been green on 2026-12-03 — an operating system changed under a pipeline
+    # that releases are cut from. 26.04 is the right place to be and everything
+    # Tauri links is there (`libwebkit2gtk-4.1-dev` is 2.52.6 on both 24.04 and
+    # 26.04), so this moves forward rather than back. It moves on a commit.
+    #
+    # `release.yml` pins 22.04 for a different reason: the build image sets the
+    # `.deb`'s glibc floor, so the shipped binary is deliberately older than
+    # what it is tested on.
+    runs-on: ubuntu-26.04
 
     # The live suite talks to a real server. The credentials match dev/seed.sql
     # and the podman fixture in dev/README.md, so the same tests run unchanged
@@ -94,11 +104,21 @@ jobs:
           # the gate — it is the step that actually has to succeed.
           sudo apt-get update -o Acquire::Retries=3 \
             || echo "::warning::apt-get update reported an error; continuing, the install below is the real gate."
+          #
+          # **No `mysql-client` here.** It used to be on this list, to pipe
+          # `dev/seed.sql` in, and it is what broke on 26.04: the archive's
+          # metapackage was `8.4.13.1-0ubuntu0.26.04.1` while the image already
+          # had `8.4.13-0ubuntu0.26.04.2` installed with `mysql-server-8.4`.
+          # Two different source versions, so apt could not satisfy one without
+          # removing the other and reported unmet dependencies against
+          # `mysql-server-8.4`. The seed step uses the service container's own
+          # client instead — see "Seed the fixture" — which is what `mise.toml`
+          # already does locally, and which cannot drift from the server it
+          # talks to because it *is* the server's image.
           sudo apt-get install -y \
             build-essential curl wget file pkg-config patchelf \
             libwebkit2gtk-4.1-dev libsoup-3.0-dev librsvg2-dev \
-            libayatana-appindicator3-dev libssl-dev \
-            mysql-client
+            libayatana-appindicator3-dev libssl-dev
 
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -183,8 +203,18 @@ jobs:
       # --- the live suite: the half of `mise run test-live` that can run here ---
       # The keychain half cannot: a Linux runner has no D-Bus secret service.
       # It runs on Windows instead, which is what finally answers E0/C3w.
+      # **The client comes from the server's own image, not from the runner.**
+      # `mysql:8` is the same image the service container runs, so the client
+      # can never be a version apt happens to be offering that day — which is
+      # exactly how this step broke when `ubuntu-latest` moved to 26.04.
+      # `--network host` because the service publishes 3306 on the runner, so
+      # 127.0.0.1 means the same thing inside and out. `mise.toml` seeds the
+      # local fixture the same way, through the container.
       - name: Seed the fixture
-        run: mysql -h 127.0.0.1 -P 3306 -uroot -pdevpassword < dev/seed.sql
+        run: >
+          docker run --rm -i --network host mysql:8
+          mysql -h 127.0.0.1 -P 3306 -uroot -pdevpassword
+          < dev/seed.sql
       - name: Seed the Elasticsearch fixture
         run: |
           curl -sf -X PUT http://localhost:9200/orders -H 'content-type: application/json' -d '{
