@@ -1,6 +1,7 @@
 # Stage 37 — docs, the expanded dock, exporting every result set, and the window chrome
 
-**Status:** 🚧 Open — opened 2026-12-03.
+**Status:** 🔒 Frozen — opened and closed 2026-12-09. Built, tested on both
+engines, and the folder export confirmed by use on Windows against 0.9.8.
 
 ---
 
@@ -20,12 +21,20 @@
 > differently: maybe with that we can win a few pixels back — but this is more
 > curious about possibility."*
 
-## 2. Four items, not one slice
+## 2. Five items, not one slice
 
 The Rules say *one stage, one coherent slice*. This stage breaks that on
 purpose and the reason should be on the record rather than inferred: these are
-four small items with nothing in common, and four stages for them would mean
-four trackers, four freezes and four index rows for perhaps two days of work.
+small items with nothing in common, and a stage each would mean a tracker, a
+freeze and an index row apiece for perhaps two days of work.
+
+**A fifth item arrived mid-stage.** Auditing whether the Context Graph
+documents were current found that the mirrors were in sync while
+`ARCHITECTURE.md` itself had drifted from the code — it claimed 93 Tauri
+commands against an actual 97. Fixing the number would have left the mechanism
+that allowed it, so the stage grew an item: make the claims a script can check
+fail the build. It belongs here rather than in a stage of its own for the same
+reason as the other four.
 The honest description is a maintenance stage, so the milestones below are
 independent and any one of them can be dropped without touching the others.
 
@@ -182,6 +191,17 @@ source and `cg sync` covers both.
       files that wrote are still on disk.
 - [x] **M8 — The chrome question has an answer with evidence.** §8. The answer
       is *leave it alone*, and the reason is not the title bar.
+- [x] **M10 — A doc that contradicts the code fails `check`.**
+      `scripts/check-docs.mjs` runs in `mise run check` and enforces the
+      command count, the files `ARCHITECTURE.md` names, and the tracker index
+      in both directions. Seven tests, including one that fails when the claim
+      is *deleted* rather than corrected.
+- [x] **M11 — The folder export works outside the tests.** Closed **by use**
+      on Windows against 0.9.8: a multi-statement script's result sets written
+      to a chosen folder, one file each. Every UI test stubs
+      `export_sets_destination`, so until this run `pick_folder` returning a
+      real path had never been exercised — the one path where being wrong
+      means files in the wrong place.
 - [x] **M9 — Nothing regressed.** 715 Rust tests, 1487 UI tests across both
       engines, `mise run check` exit 0, no new clippy warnings on the new
       code.
@@ -214,6 +234,14 @@ source and `cg sync` covers both.
       Windows measurement and development happens on Linux. The method is in
       §8 for whoever wants the number; the recommendation does not turn on it
 - [x] Write the answer into §8 whichever way it goes
+
+### Phase 6 — Not drifting again
+- [x] `scripts/check-docs.mjs`, wired into `mise run check`
+- [x] `scripts/check-docs.test.mjs`, provoking every problem it claims to catch
+- [x] Fix the drift it found: 93 → 97 in two places, test counts rounded and
+      marked as unchecked, a §9 row for exporting
+- [x] The rule itself in `docs/CONVENTIONS.md`, so it mirrors to the graph and
+      reaches an agent that never opens `mise.toml`
 
 ### Phase 5 — Proving it
 - [x] UI: the connection change ends the mode; the other exits still work
@@ -306,14 +334,6 @@ compare `GetWindowRect` with `GetClientRect` on the running window, or read
 on the exact value — at 32px or at 48px the trade is the same one.
 
 ## 9. Still open
-
-**The real folder dialog has never run.** Every export test stubs
-`export_sets_destination`, so what is proved is the frontend's half — the
-labels, the counts, the overwrite question, the partial-failure report.
-`pick_folder` returning an actual path from an actual dialog, and ten files
-landing in a folder somebody chose, is unexercised. This is the milestone to
-close **by use** on Windows before the stage freezes, and the reason it
-matters more than usual: a wrong folder means files in the wrong place.
 
 **Exporting every set as `INSERT`s derives every CREATE TABLE.** Exporting one
 set at a time asks the server for the real `CREATE TABLE` when the rows came

@@ -60,3 +60,40 @@ of what the document holds, and `cg sync` can therefore check it.
   not a milestone.
 - **Corrections are content.** When implementation proves a plan wrong, write
   down what was wrong and why — that is usually the most useful part.
+- **Code and docs do not drift.** A change that makes `ARCHITECTURE.md` wrong
+  is not finished. See the rule below, which has teeth.
+
+## Code and docs do not drift
+<!-- summary: A claim a script can check, a script checks: ARCHITECTURE.md's command count, the files it names and the tracker index are enforced by mise run check. -->
+
+`ARCHITECTURE.md` is the first thing an agent or a new person reads, and it
+states facts the code can contradict without anyone noticing. It did. It
+claimed **93 Tauri commands** for two stages after there were 97, and the
+tracker index described a strip that was not there (Stage 28). Nobody writes
+these on purpose: a stage adds a command, the map is not the file you had open,
+and the number is wrong from then on.
+
+**The rule: a claim a script can check, a script checks.**
+`scripts/check-docs.mjs` runs inside `mise run check` and fails the build on
+
+- the Tauri command count in `ARCHITECTURE.md` disagreeing with the number of
+  `#[tauri::command]` attributes — **every** occurrence, because the drift was
+  in two places and one of them was a diagram;
+- a `file.rs` / `file.ts` named in `ARCHITECTURE.md` that no longer exists;
+- a `docs/stage-*.md` with no row in `docs/README.md`, or a row pointing at a
+  file that is not there — checked in **both** directions.
+
+Deleting a claim to satisfy the check is also a failure, and there is a test
+for that: the easy way out of a red check must not be to make the map say less.
+
+**What is deliberately not checked: test counts.** They move on almost every
+commit, and a check that fires each time somebody adds a test teaches people to
+bump the number without reading it — which is worse than an approximate figure,
+because it looks verified. Those figures are written as rounded orders of
+magnitude, and `ARCHITECTURE.md` says so where it states them.
+
+**When a claim cannot be checked by a script, it is still yours to update.**
+The script is a floor, not the standard. A stage that changes how something
+works updates the prose that describes it, in the same commit — `ARCHITECTURE.md`
+§9 gained a row for exporting in the stage that gave exporting a folder flow,
+and nothing could have made that automatic.
