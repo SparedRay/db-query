@@ -909,3 +909,205 @@ async fn a_reading_names_the_real_folder_and_notices_it_change() {
         "and it is stable once the folder is left alone"
     );
 }
+
+// ------------------------------------- Stage 39: a plan that skips (L4)
+
+/// The second fixture project: its own migrations folder, its own database.
+///
+/// Separate from [`project`] because this one needs a **repeatable** migration
+/// and the twenty tests above pin what the first fixture's list contains.
+fn skip_project() -> PathBuf {
+    repo().join("dev/flyway/skip.toml")
+}
+
+async fn skip_run(ops: &[&str], extra: Vec<String>) -> flywaycli::Finished {
+    flywaycli::run(&program(), &skip_project(), "skip", ops, extra)
+        .await
+        .expect("flyway did not run — is `mise run flyway-up` done?")
+}
+
+/// The tables and views that exist in the skip fixture's database.
+///
+/// **The only assertion that can tell a recorded migration from an applied
+/// one.** Flyway reports both as `Success`, so asking Flyway is asking the
+/// wrong witness: the question is whether the SQL ran, and only the schema
+/// knows.
+async fn skip_objects() -> Vec<String> {
+    let pool = sqlx::MySqlPool::connect(
+        "mysql://root:devpassword@127.0.0.1:3306/flyway_skip?ssl-mode=DISABLED",
+    )
+    .await
+    .expect("the fixture MySQL is not up — `mise run db-up`");
+    let rows: Vec<String> = sqlx::query_scalar(
+        "SELECT table_name FROM information_schema.tables \
+         WHERE table_schema = 'flyway_skip' AND table_name <> 'flyway_schema_history' \
+         ORDER BY table_name",
+    )
+    .fetch_all(&pool)
+    .await
+    .expect("information_schema is readable");
+    pool.close().await;
+    rows
+}
+
+/// **Stage 39, end to end: the plan this app now builds, run by Flyway.**
+///
+/// Skips V2 and V4, runs V1 and V3, with a repeatable pending that reads a
+/// table V1 creates. Four things have to be true afterwards, and each one is a
+/// way the feature could be quietly wrong:
+///
+///   * `skip_two` and `skip_four` do not exist — the recorded migrations really
+///     did not run. This is the assertion the feature exists for.
+///   * `skip_one` and `skip_three` do exist — recording some did not stop the
+///     others running.
+///   * `skip_view` exists — the repeatable ran *for real*, and in the right
+///     order. It reads `skip_one`, so it could only have succeeded after V1.
+///     A prologue here would have run it first and failed.
+///   * `validate` passes — which is the complaint the person started with. An
+///     unapplied migration makes `migrate` itself refuse.
+///
+/// The flags come from [`flywaycli::step_flags`], not from a list written out
+/// here: a test that builds its own command line proves Flyway accepts *that*
+/// command line, which is not the one the app sends.
+#[tokio::test]
+#[ignore]
+async fn a_plan_records_some_migrations_and_runs_the_rest() {
+    let cleaned = skip_run(&["clean"], vec!["-cleanDisabled=false".into()]).await;
+    assert!(cleaned.ok(), "clean failed: {}", cleaned.stderr);
+
+    let decided = vec![
+        ("1".to_string(), flywaycli::Action::Run),
+        ("2".to_string(), flywaycli::Action::Skip),
+        ("3".to_string(), flywaycli::Action::Run),
+        ("4".to_string(), flywaycli::Action::Skip),
+    ];
+    // `true`: a repeatable is pending. `true`: the list reaches the end.
+    let steps = flywaycli::plan(&decided, true, true);
+    assert_eq!(
+        steps,
+        vec![
+            flywaycli::Step::Run {
+                up_to: Some("1".into())
+            },
+            flywaycli::Step::Skip { up_to: "2".into() },
+            flywaycli::Step::Run {
+                up_to: Some("3".into())
+            },
+            flywaycli::Step::Skip { up_to: "4".into() },
+        ],
+        "no prologue: the plan opens with a run step, which applies the \
+         repeatables itself and in the order the repeatable needs"
+    );
+
+    let mut ran = 0u32;
+    let mut recorded = 0u32;
+    for (i, step) in steps.iter().enumerate() {
+        let flags = flywaycli::step_flags(step, false).expect("every bound is a real version");
+        let out = skip_run(flywaycli::step_ops(step), flags).await;
+        assert!(
+            out.ok() && flywaycli::complaint(&out.stdout).is_none(),
+            "step {} of {} failed: {}\n{}",
+            i + 1,
+            steps.len(),
+            out.stderr,
+            out.stdout
+        );
+        let doc = report(&out);
+        let v = flywaycli::result_for(&doc, "migrate").unwrap_or(&doc);
+        let n = v["migrationsExecuted"].as_u64().unwrap_or(0) as u32;
+        match step {
+            flywaycli::Step::Skip { .. } => recorded += n,
+            _ => ran += n,
+        }
+    }
+
+    // V1 and the repeatable in step 1, V3 in step 3.
+    assert_eq!(ran, 3, "V1, the repeatable, and V3");
+    assert_eq!(recorded, 2, "V2 and V4, written but not run");
+
+    let objects = skip_objects().await;
+    assert_eq!(
+        objects,
+        ["skip_one", "skip_three", "skip_view"],
+        "skip_two or skip_four existing means a recorded migration ran after all; \
+         skip_view missing means the repeatable was recorded instead of run"
+    );
+
+    // Flyway's own view of it: every migration applied, nothing pending.
+    let listed = skip_run(&["info"], vec![]).await;
+    let migrations = flywaycli::migrations(&listed.stdout).expect("an info list");
+    let pending: Vec<&str> = migrations
+        .iter()
+        .filter(|m| m.is_pending())
+        .map(|m| m.version.as_deref().unwrap_or("repeatable"))
+        .collect();
+    assert!(pending.is_empty(), "still pending: {pending:?}");
+
+    // **The complaint this stage is about.** Before the plan, V2 and V4 were
+    // resolved-but-not-applied, which fails validation and makes `migrate`
+    // itself refuse — "Detected resolved migration not applied to database".
+    let validated = skip_run(&["validate"], vec![]).await;
+    let doc = report(&validated);
+    let v = flywaycli::result_for(&doc, "validate").unwrap_or(&doc);
+    assert_eq!(
+        v["validationSuccessful"].as_bool(),
+        Some(true),
+        "validate still complains, which is the problem this was for: {}",
+        validated.stdout
+    );
+}
+
+/// The other half of the ordering rule: when the plan **opens** with a skip,
+/// the repeatables get a prologue, and the prologue runs them before every
+/// versioned migration.
+///
+/// The fixture's repeatable reads a table V1 creates, so this is the case the
+/// prologue cannot survive — and it is here deliberately. It fails **loudly**,
+/// at step 1, with Flyway's own message and a `success = 0` row the pane's
+/// Repair button exists for. The alternative is the same repeatable being
+/// silently recorded as applied and never running again, which nothing in the
+/// database would ever show.
+#[tokio::test]
+#[ignore]
+async fn a_plan_that_opens_with_a_skip_runs_the_repeatables_first_and_says_so_when_it_cannot() {
+    let cleaned = skip_run(&["clean"], vec!["-cleanDisabled=false".into()]).await;
+    assert!(cleaned.ok(), "clean failed: {}", cleaned.stderr);
+
+    let decided = vec![
+        ("1".to_string(), flywaycli::Action::Skip),
+        ("2".to_string(), flywaycli::Action::Run),
+    ];
+    let steps = flywaycli::plan(&decided, true, false);
+    assert_eq!(
+        steps.first(),
+        Some(&flywaycli::Step::Repeatables),
+        "a plan opening with a skip must run the repeatables before it, or the \
+         skip step records them as applied without running them"
+    );
+
+    let flags = flywaycli::step_flags(&flywaycli::Step::Repeatables, false).unwrap();
+    assert_eq!(flags, ["-target=current"]);
+    let out = skip_run(&["migrate"], flags).await;
+    let complaint = flywaycli::complaint(&out.stdout);
+    assert!(
+        complaint.is_some(),
+        "this repeatable reads a table V1 creates and V1 has not run, so the \
+         prologue must fail rather than appear to succeed: {}",
+        out.stdout
+    );
+    let message = complaint.expect("a complaint").message;
+    assert!(
+        message.contains("R__a_view.sql"),
+        "the message has to name the file somebody must look at: {message}"
+    );
+
+    // Nothing of the plan's own was written, and the schema is untouched.
+    assert!(
+        skip_objects().await.is_empty(),
+        "the prologue failed, so no versioned migration should have run"
+    );
+
+    // Left as found, so the test above does not inherit a failed row.
+    let tidy = skip_run(&["clean"], vec!["-cleanDisabled=false".into()]).await;
+    assert!(tidy.ok(), "clean failed: {}", tidy.stderr);
+}

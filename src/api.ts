@@ -462,6 +462,12 @@ export type FlywayGroup = "pending" | "failed" | "done";
 export interface FlywayApplyFailed {
   message: string;
   suggestsRepair: boolean;
+  /** How many steps of the plan finished before it failed. **An apply is a
+   *  sequence since Stage 39, so a failure is not always "nothing happened"**:
+   *  a plan that fails at step 3 of 5 has already written steps 1 and 2. */
+  stepsRun: number;
+  /** How many steps the plan held. 1 for an apply with nothing marked. */
+  stepsPlanned: number;
 }
 
 /**
@@ -548,12 +554,47 @@ export interface FlywayReading {
 
 /** What an apply did. `executed` is Flyway's own count. */
 export interface FlywayApplied {
+  /** How many Flyway ran, summed over the plan's steps. */
   executed: number;
+  /** How many it wrote a schema history row for **without running** — the
+   *  Stage 39 count. Flyway reports these as `migrationsExecuted` too, which
+   *  is the one place that number is not a count of SQL that ran. */
+  skipped: number;
   target: string | null;
   /** The list as it is now, from an `info` that ran in the same invocation —
-   *  free. `null` for a targeted apply (not batched) or a failed one, and the
-   *  caller then asks for itself. */
+   *  free. `null` for a targeted apply (not batched), a plan that ends in a
+   *  skip, or a failed one, and the caller then asks for itself. */
   info: FlywayReading | null;
+  /** How many Flyway invocations the plan was. 1 when nothing was marked. */
+  steps: number;
+}
+
+/** What to do with one migration: run its SQL, or write its history row and
+ *  run nothing. */
+export type FlywayAction = "run" | "skip";
+
+/**
+ * One Flyway invocation in an apply plan.
+ *
+ * **An apply is a sequence, not one call.** `-skipExecutingMigrations` is
+ * invocation-wide while `-target` is a ceiling, so running V1, recording V2 and
+ * running V3 cannot be one invocation. Each step is a JVM start, ~4.6s measured
+ * against 13.5.0 on 2026-12-09, which is why the confirmation shows the list
+ * rather than hiding it.
+ *
+ * `repeatables` is the prologue: `-target` does not exclude repeatable
+ * migrations, so without it a skip step marks every pending repeatable as
+ * applied without running it.
+ */
+export type FlywayStep =
+  | { kind: "repeatables" }
+  | { kind: "run"; upTo: string | null }
+  | { kind: "skip"; upTo: string };
+
+/** One row's decision, as the person left it in front of the list. */
+export interface FlywayDecision {
+  version: string;
+  action: FlywayAction;
 }
 
 /** One migration a repair touched. Enough to name it; the row it describes is
@@ -1531,8 +1572,25 @@ export const api = {
    *  `confirmed` was shown, or if any matching connection is read-only. */
   /** `target` is a version from "Apply up to here": everything pending up to
    *  and including it runs. `null` runs every pending migration, which is
-   *  Flyway's own default. Arbitrary selection (`-cherryPick`) is a paid
-   *  feature — measured against 13.5.0 Community on 2026-09-28. */
+   *  Flyway's own default.
+   *
+   *  `decided` says what to do with each versioned migration in play, and is
+   *  what makes arbitrary selection possible. `-cherryPick` is still a paid
+   *  feature, but `-skipExecutingMigrations` is not — measured against 13.5.0
+   *  Community on 2026-12-09 — so Rust reaches any subset by alternating
+   *  bounded invocations. An empty `decided` is the pre-Stage-39 call and
+   *  still runs as exactly one invocation.
+   *
+   *  `pendingRepeatable` is not a nicety: `-target` does not exclude
+   *  repeatable migrations, so a skip step would mark every pending one as
+   *  applied without running it. Rust runs them first when it is true. */
+  /** The invocations an apply would be, run none of them. Pure and instant —
+   *  no process, no database — and it exists so the dialog describes the plan
+   *  the app will actually run rather than a second implementation of the
+   *  grouping rule. */
+  flywayPlan: (decided: FlywayDecision[], pendingRepeatable: boolean, toEnd: boolean) =>
+    invoke<FlywayStep[]>("flyway_plan", { decided, pendingRepeatable, toEnd }),
+
   flywayMigrate: (
     projectId: string,
     environment: string,
@@ -1540,6 +1598,8 @@ export const api = {
     program: string,
     outOfOrder: boolean,
     target: string | null,
+    decided: FlywayDecision[],
+    pendingRepeatable: boolean,
   ) =>
     invoke<FlywayApplied>("flyway_migrate", {
       projectId,
@@ -1548,6 +1608,8 @@ export const api = {
       program,
       outOfOrder,
       target,
+      decided,
+      pendingRepeatable,
     }),
 
   /** Rewrite the schema history so a failed migration stops blocking the rest.

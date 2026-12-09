@@ -1,0 +1,1 @@
+CREATE TABLE skip_three (id INT PRIMARY KEY);

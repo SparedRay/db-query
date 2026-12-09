@@ -114,7 +114,14 @@ function flywayCommands(initial: unknown[], extra: Record<string, unknown> = {})
     },
     flyway_select_environment: () => null,
     flyway_info: () => MIGRATIONS,
-    flyway_migrate: () => ({ executed: 1, target: "2" }),
+    // **Deliberately not the grouping rule.** The planner lives in Rust and has
+    // its own tests there; a second implementation in this fixture would drift,
+    // and the drift would show up as a dialog describing a plan the app does
+    // not run. What these tests own is that the dialog describes *whatever plan
+    // it was given* — so a test that wants a sequence overrides this with the
+    // sequence it wants to see described.
+    flyway_plan: () => [{ kind: "run", upTo: null }],
+    flyway_migrate: () => ({ executed: 1, skipped: 0, target: "2", steps: 1 }),
     flyway_repair: () => ({
       actions: ["Removed failed migrations"],
       removed: [{ version: "3", description: "deliberately broken" }],
@@ -601,6 +608,11 @@ test("the confirmation describes the file as it reads now, and sends that target
     outOfOrder: false,
     // No row asked for a stopping point, so Flyway runs every pending one.
     target: null,
+    // Stage 39: one decision per versioned migration in range. Nothing is
+    // marked here, so every one of them runs — which is the plan this app
+    // built before the feature existed.
+    decided: [{ version: "5", action: "run" }],
+    pendingRepeatable: false,
   });
 });
 
@@ -2000,3 +2012,312 @@ test("a reused reading leaves the button as it found it", async ({ page }) => {
   await expect(repair).not.toHaveAttribute("aria-busy", "true");
   await expect(repair.locator(".spinner")).toHaveCount(0);
 });
+
+// ------------------------------ Stage 39: recording without running (F9)
+
+/**
+ * Three pending versioned migrations and one applied one, which is the list
+ * every test below marks something in.
+ */
+const THREE_PENDING = [
+  MIGRATIONS[0],
+  { ...MIGRATIONS[1], version: "4", description: "add colour" },
+  { ...MIGRATIONS[1], version: "5", description: "index on orders" },
+  { ...MIGRATIONS[1], version: "6", description: "drop legacy" },
+];
+
+/** The skip toggle on the row for a given version. */
+const skipToggle = (page: Page, version: string) =>
+  page.locator(`.mig-row:has(.mig .v:text-is("${version}")) .mig-skip`);
+
+/**
+ * **The mark is offered where it can be carried out, and nowhere else.**
+ * Only a pending versioned migration can be recorded: an applied one has its
+ * row already, a failed one blocks everything until it is repaired, and a
+ * repeatable has no version so it cannot be a `-target`.
+ */
+test("only a pending versioned migration can be marked", async ({ page }) => {
+  await withProject(page, {
+    flyway_info: () => [
+      ...MIGRATIONS,
+      { ...MIGRATIONS[1], version: null, description: "a view", category: "Repeatable" },
+    ],
+  });
+
+  await expect(skipToggle(page, "2")).toHaveCount(1);
+  await expect(skipToggle(page, "1")).toHaveCount(0);
+  await expect(skipToggle(page, "3")).toHaveCount(0);
+  await expect(page.locator('.mig-row:has(.mig .d:text-is("a view")) .mig-skip')).toHaveCount(0);
+});
+
+/**
+ * **What Apply says has to match what Apply will do.** "Apply 3 pending" on a
+ * list where one of them will not run is the one sentence this pane must not
+ * print, and the row itself has to say which one.
+ */
+test("marking a row changes what Apply promises, and the row says so", async ({ page }) => {
+  await withProject(page, { flyway_info: () => THREE_PENDING });
+  const apply = page.locator("#btn-mig-view-apply");
+  await expect(apply).toHaveText("Apply 3 pending");
+
+  await skipToggle(page, "5").click();
+  await expect(apply).toHaveText("Apply 2, mark 1");
+  await expect(skipToggle(page, "5")).toHaveAttribute("aria-pressed", "true");
+  await expect(page.locator('.mig-row:has(.mig .v:text-is("5"))')).toHaveClass(/mig-skipping/);
+  await expect(page.locator('.mig-row:has(.mig .v:text-is("5"))')).toContainText(
+    "will be marked, not run",
+  );
+  // The others are untouched: a mark is per row, not a mode.
+  await expect(page.locator('.mig-row:has(.mig .v:text-is("4"))')).not.toHaveClass(/mig-skipping/);
+
+  // And it turns off again.
+  await skipToggle(page, "5").click();
+  await expect(apply).toHaveText("Apply 3 pending");
+  await expect(page.locator('.mig-row:has(.mig .v:text-is("5"))')).not.toHaveClass(/mig-skipping/);
+});
+
+/** The decision per row is what reaches Rust, and it is what was on screen. */
+test("the marks travel to the backend as one decision per migration", async ({ page }) => {
+  await withProject(page, { flyway_info: () => THREE_PENDING });
+  await skipToggle(page, "5").click();
+  await page.click("#btn-mig-view-apply");
+  await page.locator('dialog.ask button:has-text("Apply to uat")').click();
+
+  await expect.poll(async () => commandNames(page)).toContain("flyway_migrate");
+  const call = (await calls(page)).find((c) => c.cmd === "flyway_migrate")!;
+  expect(call.args.decided).toEqual([
+    { version: "4", action: "run" },
+    { version: "5", action: "skip" },
+    { version: "6", action: "run" },
+  ]);
+  expect(call.args.pendingRepeatable).toBe(false);
+});
+
+/** A pending repeatable is reported even though it can never be marked. */
+test("a pending repeatable is reported to the backend", async ({ page }) => {
+  await withProject(page, {
+    flyway_info: () => [
+      ...THREE_PENDING,
+      { ...MIGRATIONS[1], version: null, description: "a view", category: "Repeatable" },
+    ],
+  });
+  await skipToggle(page, "4").click();
+  await page.click("#btn-mig-view-apply");
+  await page.locator('dialog.ask button:has-text("Apply to uat")').click();
+
+  await expect.poll(async () => commandNames(page)).toContain("flyway_migrate");
+  const call = (await calls(page)).find((c) => c.cmd === "flyway_migrate")!;
+  expect(call.args.pendingRepeatable).toBe(true);
+});
+
+/**
+ * **The confirmation describes the plan it was given**, step by step, and says
+ * the thing that is easiest to get wrong about it: a sequence is not one
+ * operation, so a later failure does not undo the earlier steps.
+ *
+ * The plan comes from the backend on purpose — see the note on the fixture's
+ * `flyway_plan`. What is asserted here is the describing, not the planning.
+ */
+test("the confirmation spells out a multi-step plan and that it is not atomic", async ({
+  page,
+}) => {
+  await withProject(page, {
+    flyway_info: () => THREE_PENDING,
+    flyway_plan: () => [
+      { kind: "repeatables" },
+      { kind: "skip", upTo: "4" },
+      { kind: "run", upTo: null },
+    ],
+  });
+  await skipToggle(page, "4").click();
+  await page.click("#btn-mig-view-apply");
+
+  const ask = page.locator("dialog.ask");
+  await expect(ask).toContainText("Flyway will be started 3 times");
+  await expect(ask).toContainText("1. run the repeatable migrations, for real");
+  await expect(ask).toContainText("2. record everything up to V4 without running it");
+  await expect(ask).toContainText("3. run everything that is left");
+  await expect(ask).toContainText("not one operation");
+  // The warning that belongs to the prologue, and only when there is one.
+  await expect(ask).toContainText("they run before the versioned migrations below");
+  // And what a mark actually means, in the words that matter before agreeing.
+  await expect(ask).toContainText("nothing in the database says it was not");
+});
+
+/** One step is what this app always did, and needs no explaining. */
+test("a plan of one step is not described as a plan", async ({ page }) => {
+  await withProject(page, { flyway_info: () => THREE_PENDING });
+  await page.click("#btn-mig-view-apply");
+
+  const ask = page.locator("dialog.ask");
+  await expect(ask).toContainText("Apply 3 migrations?");
+  await expect(ask).not.toContainText("Flyway will be started");
+  await expect(ask).not.toContainText("not one operation");
+});
+
+/**
+ * **Recorded is counted apart from applied, and named.** The database keeps no
+ * record that these did not run — `execution_time` 0 is the only difference —
+ * so the report of the run that wrote them is the only place anybody will read
+ * it.
+ */
+test("the outcome counts what was recorded apart from what was applied", async ({ page }) => {
+  await withProject(page, {
+    flyway_info: () => THREE_PENDING,
+    flyway_plan: () => [
+      { kind: "skip", upTo: "4" },
+      { kind: "run", upTo: null },
+    ],
+    flyway_migrate: () => ({ executed: 2, skipped: 1, target: "6", steps: 2 }),
+  });
+  await skipToggle(page, "4").click();
+  await page.click("#btn-mig-view-apply");
+  await page.locator('dialog.ask button:has-text("Apply to uat")').click();
+
+  const body = page.locator("#flyway-body");
+  await expect(body).toContainText("applied 2 migrations to uat");
+  await expect(body).toContainText("recorded 1 without running it");
+  await expect(body).toContainText("(V4)");
+  await expect(body).toContainText("2 Flyway runs");
+});
+
+/**
+ * **A failure partway through is not "nothing happened".** An apply is a
+ * sequence now, and the steps before the one that failed are written and will
+ * not be undone — so the report has to say where it stopped before it repeats
+ * Flyway's words.
+ */
+test("a failure partway through a plan says how far it got", async ({ page }) => {
+  await withProject(page, {
+    flyway_info: () => THREE_PENDING,
+    flyway_plan: () => [
+      { kind: "run", upTo: "4" },
+      { kind: "skip", upTo: "5" },
+      { kind: "run", upTo: null },
+    ],
+    flyway_migrate: () => {
+      throw {
+        message: "Migration V6__drop_legacy.sql failed",
+        suggestsRepair: false,
+        stepsRun: 2,
+        stepsPlanned: 3,
+      };
+    },
+  });
+  await skipToggle(page, "5").click();
+  await page.click("#btn-mig-view-apply");
+  await page.locator('dialog.ask button:has-text("Apply to uat")').click();
+
+  const body = page.locator("#flyway-body");
+  await expect(body).toContainText("Flyway run 3 of 3 failed");
+  await expect(body).toContainText("The first 2 have already been written");
+  // Flyway's own words still arrive, after ours.
+  await expect(body).toContainText("Migration V6__drop_legacy.sql failed");
+});
+
+/**
+ * **A mark cannot outlive the migration it was put on.** The list is repainted
+ * by every refresh, and a tick left over from a reading where V5 was pending
+ * would change what a later apply did, silently.
+ */
+test("a mark is forgotten when the migration stops being pending", async ({ page }) => {
+  let applied = false;
+  await withProject(page, {
+    flyway_info: () =>
+      applied
+        ? THREE_PENDING.map((m) =>
+            m.version === "5" ? { ...m, state: "Success", group: "done" } : m,
+          )
+        : THREE_PENDING,
+  });
+  await skipToggle(page, "5").click();
+  await expect(page.locator("#btn-mig-view-apply")).toHaveText("Apply 2, mark 1");
+
+  applied = true;
+  await page.click("#btn-mig-view-refresh");
+  await expect(page.locator("#btn-mig-view-apply")).toHaveText("Apply 2 pending");
+  await expect(skipToggle(page, "5")).toHaveCount(0);
+});
+
+/**
+ * **A mark belongs to an environment, and outlives looking at another one.**
+ *
+ * The marks are held per `selKey` and pruned against each reading, so leaving
+ * `uat`, looking at `development` and coming back has to find them where they
+ * were — and must not have carried them across. Written because the first
+ * draft of the Stage 39 tracker claimed the opposite, which would have been a
+ * documented behaviour the code never had.
+ */
+test("a mark belongs to its environment and survives looking at another", async ({ page }) => {
+  await withProject(page, { flyway_info: () => THREE_PENDING });
+  await skipToggle(page, "5").click();
+  await expect(page.locator("#btn-mig-view-apply")).toHaveText("Apply 2, mark 1");
+
+  await chooseEnv(page, "development");
+  await page.locator(".mig").first().waitFor();
+  await expect(page.locator("#btn-mig-view-apply")).toHaveText(
+    "Apply 3 pending",
+    { timeout: 5000 },
+  );
+  await expect(skipToggle(page, "5")).toHaveAttribute("aria-pressed", "false");
+
+  await chooseEnv(page, "uat");
+  await page.locator(".mig").first().waitFor();
+  await expect(page.locator("#btn-mig-view-apply")).toHaveText("Apply 2, mark 1");
+  await expect(skipToggle(page, "5")).toHaveAttribute("aria-pressed", "true");
+});
+
+/**
+ * **A floor under the description, and the mark reachable.**
+ *
+ * Measured at the default 380px pane on 2026-12-09: the description was
+ * **74px** before the mark existed and is **64px** with it — the mark's cell
+ * is 22px wide but the row's 12px left padding moved into it, so the net cost
+ * is 10. It is tight because of two things that predate Stage 39 and not
+ * because of the mark: a 118px action cell reserved for a button that is
+ * invisible until hover, and a 90px state column that reads `PENDING` on every
+ * row of a group already headed *Pending*. Reclaiming either is a design
+ * change nobody has asked for; see §12 of the Stage 39 tracker.
+ *
+ * So this does not assert a width the design ever promised. It is a floor: if
+ * anything else starts eating this column, this fails and names the number.
+ * And it checks the mark is **reachable**, not merely laid out — `.mig-list`
+ * scrolls, and Stage 38 §9 is this project's record of trusting a bounding box.
+ */
+test("a marked pending row still leaves the description legible", async ({ page }) => {
+  await withProject(page, {
+    flyway_info: () =>
+      THREE_PENDING.map((m) =>
+        m.version === "5" ? { ...m, description: "index on orders for the nightly report" } : m,
+      ),
+  });
+  await skipToggle(page, "5").click();
+
+  const widths = await page
+    .locator('.mig-row:has(.mig .v:text-is("5"))')
+    .evaluate((row) => {
+      const d = row.querySelector(".mig .d") as HTMLElement;
+      const pick = row.querySelector(".mig-pick") as HTMLElement;
+      return {
+        description: d.getBoundingClientRect().width,
+        pick: pick.getBoundingClientRect().width,
+        // The mark has to be hittable, not merely laid out: `.mig-list`
+        // scrolls, and Stage 38 §9 is the record of trusting a bounding box.
+        hittable: (() => {
+          const b = row.querySelector(".mig-skip") as HTMLElement;
+          const r = b.getBoundingClientRect();
+          const at = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+          return b.contains(at) || b === at;
+        })(),
+      };
+    });
+
+  expect(widths.hittable, "the mark is laid out but not reachable").toBe(true);
+  expect(widths.pick).toBeGreaterThan(0);
+  expect(
+    widths.description,
+    `the description is down to ${widths.description}px; it was 64 when this was written ` +
+      "and 74 before the mark existed, so something new is eating the column",
+  ).toBeGreaterThanOrEqual(60);
+});
+

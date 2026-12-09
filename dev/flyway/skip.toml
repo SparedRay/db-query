@@ -1,0 +1,27 @@
+# A second fixture project, for Stage 39 only.
+#
+# Separate from `flyway.toml` because this one needs a **repeatable** migration
+# and its own database, and twenty live tests already pin what the other
+# fixture's list contains. `locations` is global to a project file, so a
+# different set of migrations means a different project file — not another
+# environment in the first one.
+#
+# `createDatabaseIfNotExist=true` is what makes this a one-file fixture: no
+# mise task has to know the database exists.
+#
+# The password is the fixture's own (`dev/seed.sql`, `mise run db-up`) and is
+# not a secret.
+databaseType = "MySql"
+name = "db-query skip fixture"
+
+[environments.skip]
+displayName = "Skip-plan database (the Stage 39 test cleans this one)"
+url = "jdbc:mysql://127.0.0.1:3306/flyway_skip?allowPublicKeyRetrieval=true&useSSL=false&createDatabaseIfNotExist=true"
+user = "root"
+password = "devpassword"
+
+[flyway]
+environment = "skip"
+locations = [ "filesystem:skipmigrations" ]
+outOfOrder = false
+validateMigrationNaming = true

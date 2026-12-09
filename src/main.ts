@@ -34,6 +34,8 @@ import {
   type EngineKind,
   type HttpAuth,
   type FlywayApplyFailed,
+  type FlywayDecision,
+  type FlywayStep,
   type FlywayGroup,
   type FlywayEnvironment,
   type FlywayMatch,
@@ -7042,6 +7044,40 @@ const migrationsCollapsed = new Set<FlywayGroup>(["done"]);
 const migrationsOutOfOrder = new Map<string, boolean>();
 
 /**
+ * Which migrations are marked to be **recorded without being run**, per
+ * environment (Stage 39), by version.
+ *
+ * **Held here and not in the DOM** because the list is repainted by every
+ * refresh, every apply and every environment change, and a mark that
+ * disappeared when the list was redrawn would be a mark nobody could trust.
+ * Pruned against each new reading by `pruneSkips`: a version that is no longer
+ * pending cannot be skipped, and keeping it would let a stale tick change what
+ * a later apply does.
+ */
+const migrationsSkip = new Map<string, Set<string>>();
+
+function skipsFor(key: string): Set<string> {
+  let set = migrationsSkip.get(key);
+  if (!set) migrationsSkip.set(key, (set = new Set()));
+  return set;
+}
+
+/**
+ * Forget any mark that the newest reading no longer offers.
+ *
+ * Called with every reading that arrives. A migration that has been applied,
+ * or that has left the folder, is not something an apply can be asked to mark.
+ */
+function pruneSkips(key: string, list: FlywayMigration[]) {
+  const set = migrationsSkip.get(key);
+  if (!set?.size) return;
+  const markable = new Set(
+    list.filter((m) => m.group === "pending" && m.version).map((m) => m.version as string),
+  );
+  for (const v of [...set]) if (!markable.has(v)) set.delete(v);
+}
+
+/**
  * **Check before every write**, per environment, for this session.
  *
  * Off by default, which is the whole of Stage 24: a stored reading is reused
@@ -7429,6 +7465,9 @@ function outOfOrderFor(key: string): boolean {
  */
 function paintReading(key: string, reading: FlywayReading) {
   migrationsReading.set(key, { reading, at: Date.now(), outOfOrder: outOfOrderFor(key) });
+  // Before anything is drawn from it: the marks have to agree with the list
+  // the person is about to look at.
+  pruneSkips(key, reading.migrations);
   if (selectedKey() !== key) return;
   const t = selectedTarget();
   if (!t) return;
@@ -7760,13 +7799,61 @@ function migrationRow(m: FlywayMigration): HTMLElement {
   row.onclick = () => void openMigration(m);
 
   // Shown only where there is width for it — see `.mig-when` in the stylesheet.
+  // **Stage 39's cell, and it is first for two reasons.** It is row selection,
+  // which is where people look for it — the ask was "select and then skip
+  // them". And it is the only place it fits: put beside "Apply up to here" it
+  // added ~32px to the action cell of a 380px pane, which squeezed the version
+  // column down to its 56px minimum and spilled a 14-digit timestamp version
+  // over the description. That is the exact failure the comment on
+  // `.mig-view .mig` warns about, and a test caught it.
+  //
+  // Always present, even when empty, so every row's version starts at the same
+  // x — the alignment the icons were introduced for in the first place.
+  const pick = elem("span", "mig-pick");
+
   const cell = elem("span", "mig-when");
   if (m.group === "pending" && m.version) {
-    // **The only picking Community Flyway allows.** Measured 2026-09-28
-    // against 13.5.0: `-cherryPick` answers "not supported by Community",
-    // while `-target=N` applies everything up to and including N. So this is
-    // a stopping point, not a basket of checkboxes — and it is offered only on
-    // a versioned migration, because a repeatable one cannot be a target.
+    // **Mark it as applied without running it.** A toggle rather
+    // than an action: nothing happens until Apply, because one migration
+    // cannot be skipped on its own — `-target` is a ceiling, so marking V4
+    // while V2 and V3 are still pending would mark those too. The decision
+    // per row and the apply that carries it out have to be the same gesture.
+    const key = selectedKey();
+    const marked = skipsFor(key).has(m.version);
+    const skip = elem("button", "mini mig-skip") as HTMLButtonElement;
+    skip.append(icon("skip"));
+    skip.setAttribute("aria-pressed", marked ? "true" : "false");
+    // Icon-only: the pane is 380px and the row already carries three columns.
+    // D-002 asks for an icon on every control and allows the label to be
+    // hidden; it does not allow the name to be unavailable, so it is here.
+    skip.setAttribute("aria-label", `Skip V${m.version}`);
+    skip.title =
+      `Mark V${m.version} as applied without running it.\n` +
+      "Flyway writes its schema history row and runs none of its SQL, so it " +
+      "stops being reported as pending.\nUse this when it was applied by hand.";
+    skip.onclick = (e) => {
+      e.stopPropagation();
+      const set = skipsFor(key);
+      if (set.has(m.version as string)) set.delete(m.version as string);
+      else set.add(m.version as string);
+      const held = migrationsReading.get(key);
+      const env = selectedTarget()?.env;
+      if (held) {
+        renderMigrationGroups(held.reading.migrations);
+        if (env) syncApplyButton(env, held.reading.migrations);
+      }
+    };
+    pick.append(skip);
+
+    // **A stopping point**: `-target=N` applies everything pending up to and
+    // including N. Offered only on a versioned migration, because a repeatable
+    // one cannot be a target.
+    //
+    // It used to be the *only* picking this edition allowed — `-cherryPick`
+    // answers "not supported by Community", measured 2026-09-28 — and Stage 18
+    // §7.2 concluded that a basket of checkboxes would therefore offer
+    // something Flyway refuses. Stage 39 found the other route: the mark in
+    // `.mig-pick` beside this row, which does not ask Flyway to pick at all.
     const upto = elem("button", "mini mig-uptohere", "Apply up to here") as HTMLButtonElement;
     upto.title = `Apply everything pending up to and including V${m.version}, in order`;
     upto.onclick = (e) => {
@@ -7778,7 +7865,14 @@ function migrationRow(m: FlywayMigration): HTMLElement {
     cell.textContent = m.installedOnUtc.replace("T", " ").replace("Z", "");
   }
 
-  wrap.append(row, cell);
+  // Drawn on the row rather than the button, so the version and description
+  // can be struck through together.
+  if (m.group === "pending" && m.version && skipsFor(selectedKey()).has(m.version)) {
+    wrap.classList.add("mig-skipping");
+    row.append(elem("span", "mig-skip-note", "will be marked, not run"));
+  }
+
+  wrap.append(pick, row, cell);
   return wrap;
 }
 
@@ -7834,9 +7928,17 @@ function syncApplyButton(env: FlywayEnvironment, list: FlywayMigration[]) {
   // Spelled out. The trailing "\u2026" is a convention for "this opens a
   // dialog", and it was read as a label cut short — which, in a 340px pane, is
   // exactly what a label often is.
-  btnApply.textContent = pending.length
-    ? `Apply ${pending.length} pending`
-    : "Apply";
+  // How many of the pending rows are marked to be recorded rather than run
+  // (Stage 39). The button has to say so: "Apply 5 pending" on a list where
+  // two of them will not run is the one sentence this pane must not print.
+  const marks = skipsFor(selectedKey());
+  const willMark = pending.filter((m) => m.version && marks.has(m.version));
+  const willRun = pending.filter((m) => !(m.version && marks.has(m.version)));
+  btnApply.textContent = !pending.length
+    ? "Apply"
+    : willMark.length
+      ? `Apply ${willRun.length}, mark ${willMark.length}`
+      : `Apply ${pending.length} pending`;
 
   const reason = readOnly
     ? `This is your connection “${ro.name}”, which is marked read-only. ` +
@@ -7848,7 +7950,12 @@ function syncApplyButton(env: FlywayEnvironment, list: FlywayMigration[]) {
         : "";
 
   btnApply.disabled = reason !== "";
-  btnApply.title = reason || `Apply ${pending.map((m) => m.version ?? "?").join(", ")}`;
+  btnApply.title =
+    reason ||
+    (willMark.length
+      ? `Run ${willRun.map((m) => m.version ?? "?").join(", ") || "nothing"}` +
+        ` \u00b7 record ${willMark.map((m) => m.version).join(", ")} without running them`
+      : `Apply ${pending.map((m) => m.version ?? "?").join(", ")}`);
 }
 
 /**
@@ -7876,6 +7983,26 @@ function syncApplyButton(env: FlywayEnvironment, list: FlywayMigration[]) {
  * already says that, and a dialog that names migrations it will *not* touch
  * invites reading the list as the thing being applied.
  */
+/**
+ * One plan step, in the words of the person reading the dialog.
+ *
+ * Flyway's own vocabulary is not used here on purpose. `-target` and
+ * `-skipExecutingMigrations` are what the step *is*; what it *does* is run
+ * some SQL or decline to, and that is the thing being agreed to.
+ */
+function describeStep(step: FlywayStep): string {
+  switch (step.kind) {
+    case "repeatables":
+      return "run the repeatable migrations, for real";
+    case "skip":
+      return `record everything up to V${step.upTo} without running it`;
+    case "run":
+      return step.upTo === null
+        ? "run everything that is left"
+        : `run up to and including V${step.upTo}`;
+  }
+}
+
 async function applyMigrations(upTo?: string) {
   const target = await freshTarget();
   if (!target) return;
@@ -7892,15 +8019,66 @@ async function applyMigrations(upTo?: string) {
   const running = stop === -1 ? pending : pending.slice(0, stop + 1);
   if (!running.length) return void showSelected();
 
+  // **What the person decided, row by row** (Stage 39). Only versioned
+  // migrations can carry a decision: a repeatable has no version, so it cannot
+  // be a `-target` and the only thing a plan can do about one is run it.
+  const marks = skipsFor(key);
+  const decided: FlywayDecision[] = running
+    .filter((m) => m.version)
+    .map((m) => ({
+      version: m.version as string,
+      action: marks.has(m.version as string) ? "skip" : "run",
+    }));
+  const willMark = decided.filter((d) => d.action === "skip").map((d) => d.version);
+  // Any repeatable still pending anywhere in the list, not merely in this
+  // range: `-target` does not bound them, so one further down is still in
+  // reach of a skip step.
+  const pendingRepeatable = pending.some((m) => !m.version);
+  const steps = await api.flywayPlan(decided, pendingRepeatable, stop === -1);
+
   const named = running
-    .map((m) => `  ${m.version ? `V${m.version}` : "repeatable"}  ${m.description}`)
+    .map((m) => {
+      const mark = m.version && marks.has(m.version) ? "  \u2014 recorded, not run" : "";
+      return `  ${m.version ? `V${m.version}` : "repeatable"}  ${m.description}${mark}`;
+    })
     .join("\n");
+  // The plan, when there is one worth showing. One step is what this app has
+  // always done and needs no explaining; more than one is a thing the person
+  // should see before they agree to wait for it.
+  const plan =
+    steps.length > 1
+      ? `\nFlyway will be started ${steps.length} times, in this order:\n\n` +
+        steps.map((st, i) => `  ${i + 1}. ${describeStep(st)}`).join("\n") +
+        `\n\nAbout ${Math.round((steps.length * 4.6) / 5) * 5} seconds. ` +
+        "**This is not one operation**: if a later run fails, the earlier ones " +
+        "have already been written and will not be undone.\n"
+      : "";
+  const title = willMark.length
+    ? `Apply ${decided.length - willMark.length}, record ${willMark.length} without running?`
+    : `Apply ${running.length} migration${running.length === 1 ? "" : "s"}?`;
   const go = await choose(
-    `Apply ${running.length} migration${running.length === 1 ? "" : "s"}?`,
-    `Flyway will run ${running.length === 1 ? "this" : "these"} against ${describeTarget(env)}` +
+    title,
+    `Flyway will work against ${describeTarget(env)}` +
       `\n\nIn this order:\n\n${named}\n\n` +
+      (willMark.length
+        ? `V${willMark.join(", V")} ${willMark.length === 1 ? "gets" : "get"} a schema ` +
+          "history row and none of its SQL runs. Afterwards Flyway reports it as " +
+          "applied, and nothing in the database says it was not \u2014 so this is " +
+          "only right if it really was applied another way.\n\n"
+        : "") +
+      // Keyed off the plan, not off the inputs: a plan that opens with a run
+      // step applies the repeatables inside that step, in Flyway's own order,
+      // and saying otherwise would describe a prologue that is not there.
+      (steps[0]?.kind === "repeatables"
+        ? "The repeatable migrations run first, for real. Flyway applies them in " +
+          "every invocation and no target excludes them, so recording anything " +
+          "before them would record them too \u2014 but it does mean they run " +
+          "before the versioned migrations below, and one that reads a table " +
+          "those create will fail here.\n\n"
+        : "") +
       (outOfOrder ? "Out of order is on.\n\n" : "") +
-      "This changes the database. It cannot be undone from here.\n\n" +
+      plan +
+      "\nThis changes the database. It cannot be undone from here.\n\n" +
       readingAge(read.readAt),
     [
       { value: "cancel", label: "Cancel", primary: true },
@@ -7914,8 +8092,10 @@ async function applyMigrations(upTo?: string) {
   let painted = false;
   // What we know: the operation, where, and which migrations were asked for.
   migProgressShow(
-    `Applying ${pending.length} migration${pending.length === 1 ? "" : "s"} to ${env.id}`,
-    pending.map((m) => (m.version ? `V${m.version}` : m.description)).join(", "),
+    steps.length > 1
+      ? `Applying to ${env.id} in ${steps.length} Flyway runs`
+      : `Applying ${running.length} migration${running.length === 1 ? "" : "s"} to ${env.id}`,
+    running.map((m) => (m.version ? `V${m.version}` : m.description)).join(", "),
   );
   try {
     const out = await api.flywayMigrate(
@@ -7925,8 +8105,11 @@ async function applyMigrations(upTo?: string) {
       settings.flywayPath,
       outOfOrder,
       // Only when a row asked for it: no target means every pending migration,
-      // which is what Flyway does on its own.
+      // which is what Flyway does on its own. It is also what tells Rust
+      // whether the plan's trailing step reaches the end of the list.
       stop === -1 ? null : (upTo ?? null),
+      decided,
+      pendingRepeatable,
     );
     // The list Flyway reported in the same invocation, free (Stage 24 §2.1).
     // A targeted apply has none — `-target` would have made its `info` call
@@ -7939,16 +8122,38 @@ async function applyMigrations(upTo?: string) {
     const refreshed = await refreshMatchedSchemas(env);
     migrationsOutcome(
       `Flyway applied ${out.executed} migration${out.executed === 1 ? "" : "s"} to ${env.id}` +
+        // **Counted and named separately, never folded into "applied".** The
+        // database keeps no record that these did not run, so the report of the
+        // run that wrote them is the only place anybody will read it.
+        (out.skipped
+          ? ` · recorded ${out.skipped} without running ${out.skipped === 1 ? "it" : "them"}` +
+            (willMark.length ? ` (V${willMark.join(", V")})` : "")
+          : "") +
+        (out.steps > 1 ? ` · ${out.steps} Flyway runs` : "") +
         (out.target ? ` · now at ${out.target}` : "") +
         (refreshed.length
           ? ` · refreshed the schema of ${refreshed.join(", ")}.`
           : ". The schema tree may need a refresh."),
     );
+    // The marks have done their job. Leaving them set would re-arm them for
+    // the next apply, against migrations that are no longer pending — and
+    // `pruneSkips` would drop them anyway at the next reading, which would be
+    // the same thing happening silently and later.
+    marks.clear();
   } catch (err) {
     // Flyway's own words, verbatim. It names the file, the line and the SQL
     // error, and a paraphrase would throw all three away.
     const failure = err as Partial<FlywayApplyFailed>;
-    migrationsOutcome(failure.message ?? String(err));
+    // **How far it got, before Flyway's words.** An apply is a sequence since
+    // Stage 39, so "it failed" no longer implies "nothing happened": the steps
+    // before the one that failed are written and will not be undone.
+    const got =
+      (failure.stepsPlanned ?? 1) > 1 && (failure.stepsRun ?? 0) > 0
+        ? `Flyway run ${(failure.stepsRun ?? 0) + 1} of ${failure.stepsPlanned} failed. ` +
+          `The first ${failure.stepsRun} ${failure.stepsRun === 1 ? "has" : "have"} already ` +
+          "been written — refresh the list to see where it stopped. "
+        : "";
+    migrationsOutcome(got + (failure.message ?? String(err)));
     // And if Flyway said the way out is a repair, make one reachable. It is
     // the only signal for a checksum mismatch, which shows up nowhere in the
     // list.
