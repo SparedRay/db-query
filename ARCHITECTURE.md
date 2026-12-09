@@ -34,7 +34,7 @@ flowchart LR
     UI["TypeScript UI<br/>CodeMirror 6, no framework"]
   end
   subgraph RS["Rust — one process"]
-    CMD["93 Tauri commands<br/>lib.rs"]
+    CMD["97 Tauri commands<br/>lib.rs"]
     ENG["Engine trait + Capabilities"]
     SESS["Connection and tab registry<br/>session.rs"]
   end
@@ -78,7 +78,7 @@ Three things cross the line other than commands:
 
 | Direction | Mechanism | Used for |
 |---|---|---|
-| UI → Rust | `invoke` | everything, 93 commands |
+| UI → Rust | `invoke` | everything, 97 commands |
 | Rust → UI | `Channel` (`@tauri-apps/api/core`) | streaming an assistant reply token by token |
 | Rust → UI | window events (`mcp://put-query`, `mcp://put-notes`) | an MCP client asking the app to do something |
 
@@ -314,9 +314,14 @@ cannot update itself).
 | Task | What it runs | Needs |
 |---|---|---|
 | `mise run check` | `cargo build`, `clippy -D warnings`, `cargo fmt --check`, `tsc --noEmit` | nothing |
-| `mise run test` | Rust unit + fixture suites (~739 tests) | nothing |
-| `mise run test-ui` / `test-ui-webkit` | the Playwright suite, ~725 tests per engine | browsers |
+| `mise run test` | Rust unit + fixture suites (~750 tests) | nothing |
+| `mise run test-ui` / `test-ui-webkit` | the Playwright suite, ~750 tests per engine | browsers |
 | `mise run test-live` | live MySQL, keychain, export and batch measurements | the `dev/` fixture |
+
+The test figures are rounded and are not checked by anything — they move on
+almost every commit, and a number that must be edited to add a test is a number
+nobody reads. Run the suite for the real one. The command count above *is*
+checked, by `scripts/check-docs.mjs`.
 | `mise run test-es`, `test-flyway`, `test-cli`, `test-ollama` | one live dependency each | docker / a CLI |
 
 **The UI suite has no backend.** `tests/ui/harness.ts` replaces
@@ -373,5 +378,6 @@ them for the updater, and publishes `latest.json`.
 | change what the UI shows after a run | `src/main.ts` (`showResults`), `src/grid.ts`, `src/sequence.ts` |
 | work on the performance dock | `src-tauri/src/workload.rs`, `src/workload.ts`, `src/charts.ts` |
 | work on Diagnose | `src-tauri/src/diagnose.rs`, `src/diagnose.ts` |
+| change exporting results | `src-tauri/src/export.rs` for the formats, `lib.rs` for the dialogs and the folder flow, `src/main.ts` (`openExportDialog`, `exportAllSets`) |
 | change what the assistant is told | `src-tauri/src/relevance.rs`, `assistant.rs` |
 | add a UI test | `tests/ui/harness.ts` for the fixture, then a new spec |

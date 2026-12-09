@@ -21,6 +21,9 @@ run = [
   "cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets",
   "cargo fmt --manifest-path src-tauri/Cargo.toml --check",
   "npx tsc --noEmit",
+  # The docs state things the code can contradict silently. See
+  # scripts/check-docs.mjs and the drift rule in docs/CONVENTIONS.md.
+  "node scripts/check-docs.mjs",
 ]
 
 [tasks.test]
@@ -45,6 +48,7 @@ run = [
   "cargo test --manifest-path src-tauri/Cargo.toml --test elastic_probe",
   "node --test scripts/set-version.test.mjs",
   "node --test scripts/attribution.test.mjs",
+  "node --test scripts/check-docs.test.mjs",
 ]
 
 [tasks.test-ui]
