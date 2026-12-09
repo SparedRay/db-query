@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { calls, commandNames, connect, rowsResult } from "./harness";
+import { calls, commandNames, connect, rowsResult, runAll } from "./harness";
 
 test.beforeEach(async ({ page }) => {
   page.on("pageerror", (e) => {
@@ -39,7 +39,7 @@ test("Run sends the statement under the cursor; Run all sends the whole buffer",
   // Boundaries come from the Rust splitter, never from a second scan in TS.
   expect(await commandNames(page)).toContain("statement_at_cursor");
 
-  await page.click("#btn-run-all");
+  await runAll(page);
   run = (await calls(page)).filter((c) => c.cmd === "run_script");
   expect(run[1].args.sql).not.toBe("SELECT 1");
 });
@@ -53,11 +53,11 @@ test("run and cancel are disabled until there is a connection", async ({ page })
 test("the auto-limit toggle is passed through to the backend", async ({ page }) => {
   await connect(page, { run_script: () => rowsResult([{ name: "n" }], [["1"]]) });
 
-  await page.click("#btn-run-all");
+  await runAll(page);
   expect((await calls(page)).find((c) => c.cmd === "run_script")?.args.autoLimit).toBe(true);
 
   await page.uncheck("#chk-autolimit");
-  await page.click("#btn-run-all");
+  await runAll(page);
   const runs = (await calls(page)).filter((c) => c.cmd === "run_script");
   expect(runs[runs.length - 1].args.autoLimit).toBe(false);
 });
@@ -66,12 +66,12 @@ test("the timeout box is passed through, and zero means no limit", async ({ page
   await connect(page, { run_script: () => rowsResult([{ name: "n" }], [["1"]]) });
 
   await page.fill("#num-timeout", "30");
-  await page.click("#btn-run-all");
+  await runAll(page);
   let runs = (await calls(page)).filter((c) => c.cmd === "run_script");
   expect(runs[runs.length - 1].args.timeoutSecs).toBe(30);
 
   await page.fill("#num-timeout", "0");
-  await page.click("#btn-run-all");
+  await runAll(page);
   runs = (await calls(page)).filter((c) => c.cmd === "run_script");
   expect(runs[runs.length - 1].args.timeoutSecs).toBeNull();
 });
@@ -87,7 +87,7 @@ test("Cancel reaches the backend for the active tab", async ({ page }) => {
     cancel_query: () => null,
   });
 
-  await page.click("#btn-run-all");
+  await runAll(page);
   await expect(page.locator("#grid")).toContainText(/Running/);
   await page.click("#btn-cancel");
   expect(await commandNames(page)).toContain("cancel_query");
@@ -104,7 +104,7 @@ test("a rewritten statement says so", async ({ page }) => {
   const r = rowsResult([{ name: "n" }], [["1"]]);
   r.statements[0].effectiveSql = "SELECT * FROM big LIMIT 5000";
   await connect(page, { run_script: () => r });
-  await page.click("#btn-run-all");
+  await runAll(page);
   await expect(page.locator("#status")).toContainText(/LIMIT 5000 applied/);
 });
 
@@ -112,7 +112,7 @@ test("a truncated result is flagged in the status bar", async ({ page }) => {
   await connect(page, {
     run_script: () => rowsResult([{ name: "n" }], [["1"]], { truncated: true }),
   });
-  await page.click("#btn-run-all");
+  await runAll(page);
   await expect(page.locator("#status")).toContainText(/truncated at 1/);
 });
 
@@ -123,19 +123,19 @@ test("a truncated result is flagged in the status bar", async ({ page }) => {
 test("a timeout and a cancel are reported differently", async ({ page }) => {
   const timedOut = { ...rowsResult([{ name: "n" }], []), timedOut: true };
   await connect(page, { run_script: () => timedOut });
-  await page.click("#btn-run-all");
+  await runAll(page);
   await expect(page.locator("#status")).toContainText(/timed out/);
 
   const cancelled = { ...rowsResult([{ name: "n" }], []), cancelled: true };
   await connect(page, { run_script: () => cancelled });
-  await page.click("#btn-run-all");
+  await runAll(page);
   await expect(page.locator("#status")).toContainText(/cancelled/);
 });
 
 test("a DELIMITER script says the row cap does not apply", async ({ page }) => {
   const r = { ...rowsResult([{ name: "n" }], [["1"]]), delimiterDetected: true };
   await connect(page, { run_script: () => r });
-  await page.click("#btn-run-all");
+  await runAll(page);
   await expect(page.locator("#status")).toContainText(/DELIMITER/);
 });
 
@@ -143,7 +143,7 @@ test("a DELIMITER script says the row cap does not apply", async ({ page }) => {
 
 test("a multi-statement script gets one result tab per statement", async ({ page }) => {
   await connect(page, { run_script: () => twoStatements() });
-  await page.click("#btn-run-all");
+  await runAll(page);
   await expect(page.locator("#tabs .tab")).toHaveCount(2);
   // The last statement is the one shown, which is what "the answer" usually is.
   await expect(page.locator("#tabs .tab.active")).toContainText("Result 2");
@@ -151,7 +151,7 @@ test("a multi-statement script gets one result tab per statement", async ({ page
 
 test("a single statement gets no result tabs, because they would be noise", async ({ page }) => {
   await connect(page, { run_script: () => rowsResult([{ name: "n" }], [["1"]]) });
-  await page.click("#btn-run-all");
+  await runAll(page);
   await expect(page.locator("#tabs .tab")).toHaveCount(0);
 });
 
@@ -161,7 +161,7 @@ test("a single statement gets no result tabs, because they would be noise", asyn
  */
 test("switching result tabs clears the selection", async ({ page }) => {
   await connect(page, { run_script: () => twoStatements() });
-  await page.click("#btn-run-all");
+  await runAll(page);
 
   await page.locator('th[data-col="0"]').click();
   await expect(page.locator("#btn-copy")).toHaveText(/1 column/);
@@ -202,7 +202,7 @@ test("result tabs switch back and forth, whichever result is the larger", async 
   page.on("pageerror", (e) => errors.push(e.message));
 
   await connect(page, { run_script: () => unevenStatements() });
-  await page.click("#btn-run-all");
+  await runAll(page);
   const tabs = page.locator("#tabs .tab");
 
   // Start on 2 (one row), to 1 (forty), back to 2 — the direction that used to
@@ -224,7 +224,7 @@ test("copy after switching to a shorter result copies that result", async ({ pag
       return "x";
     },
   });
-  await page.click("#btn-run-all");
+  await runAll(page);
 
   // The 40-row statement first, so the stale sizes are the dangerous ones.
   await page.locator("#tabs .tab").first().click();
@@ -248,7 +248,7 @@ test("a failed statement is marked, and its message is on the chip", async ({ pa
   r.statements[1].outcome = { type: "error", message: "Unknown column 'zzz'" } as never;
   r.abortedAt = 1 as never;
   await connect(page, { run_script: () => r });
-  await page.click("#btn-run-all");
+  await runAll(page);
 
   // Not a tab, and not a tab wearing an error mark either.
   await expect(page.locator("#tabs .tab.errored")).toHaveCount(0);
@@ -267,7 +267,7 @@ test("NULL renders distinctly from the string NULL", async ({ page }) => {
   await connect(page, {
     run_script: () => rowsResult([{ name: "v" }], [[null], ["NULL"]]),
   });
-  await page.click("#btn-run-all");
+  await runAll(page);
   await expect(page.locator("td.null")).toHaveCount(1);
   await expect(page.locator("td.null")).toHaveText("NULL");
 });
@@ -278,14 +278,14 @@ test("numeric columns are right-aligned even when they arrive as text", async ({
       // A DECIMAL comes back as text on purpose, so JS cannot round it.
       rowsResult([{ name: "money", sqlType: "DECIMAL" }], [["12345678901234.99"]]),
   });
-  await page.click("#btn-run-all");
+  await runAll(page);
   await expect(page.locator("td.numeric")).toHaveText("12345678901234.99");
 });
 
 test("the grid virtualises: not every row is in the DOM", async ({ page }) => {
   const many = Array.from({ length: 5000 }, (_, i) => [String(i + 1)]);
   await connect(page, { run_script: () => rowsResult([{ name: "id" }], many) });
-  await page.click("#btn-run-all");
+  await runAll(page);
 
   const painted = await page.locator("tr[data-row]").count();
   expect(painted).toBeGreaterThan(0);
@@ -297,7 +297,7 @@ test("Ctrl+A in the grid selects everything and Ctrl+C copies it", async ({ page
   await connect(page, {
     run_script: () => rowsResult([{ name: "a" }, { name: "b" }], [["1", "2"]]),
   });
-  await page.click("#btn-run-all");
+  await runAll(page);
 
   await page.locator("#grid").click();
   await page.keyboard.press("Control+a");
@@ -345,7 +345,7 @@ test("a SET says it ran, not that it affected no rows", async ({ page }) => {
   const r = sessionThenSelect();
   r.statements = [r.statements[0]];
   await connect(page, { run_script: () => r });
-  await page.click("#btn-run-all");
+  await runAll(page);
 
   await expect(page.locator("#grid .empty")).toHaveText("Statement executed.");
   await expect(page.locator("#grid")).not.toContainText("affected");
@@ -372,7 +372,7 @@ test("an UPDATE that matched nothing still reports zero", async ({ page }) => {
       timedOut: false,
     }),
   });
-  await page.click("#btn-run-all");
+  await runAll(page);
   await expect(page.locator("#grid .empty")).toHaveText("0 row(s) affected.");
 });
 
@@ -389,7 +389,7 @@ test("the tab that opens is the last one with rows, not the last statement", asy
   const commit = { ...sessionThenSelect().statements[0], sql: "COMMIT" };
   r.statements = [r.statements[0], r.statements[1], commit as never];
   await connect(page, { run_script: () => r });
-  await page.click("#btn-run-all");
+  await runAll(page);
 
   await expect(page.locator("#tabs .tab")).toHaveCount(2);
   await expect(page.locator("#tabs .tab.active")).toContainText("Result 2");

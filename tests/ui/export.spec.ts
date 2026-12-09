@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { CONN_INFO, READ_ONLY_CAPS, calls, connect, openDatabase, rowsResult } from "./harness";
+import { CONN_INFO, READ_ONLY_CAPS, calls, connect, openDatabase, rowsResult, runAll } from "./harness";
 
 test.beforeEach(async ({ page }) => {
   page.on("pageerror", (e) => {
@@ -24,7 +24,7 @@ async function withRows(page: Page, result: unknown, extra = {}) {
     export_rerun: () => ({ ...OUTCOME, rowsWritten: 7500 }),
     ...extra,
   });
-  await page.click("#btn-run-all");
+  await runAll(page);
   await page.locator("table.rs").waitFor();
 }
 
@@ -103,7 +103,7 @@ test("E6 — a browsed table carries its source; an ad-hoc query does not", asyn
   });
 
   // An ad-hoc run: no source table.
-  await page.click("#btn-run-all");
+  await runAll(page);
   await page.locator("table.rs").waitFor();
   await page.click("#btn-export");
   await page.selectOption("#export-format", "inserts");
@@ -113,7 +113,7 @@ test("E6 — a browsed table carries its source; an ad-hoc query does not", asyn
   // Browsed from the tree: the source is known, so the DDL can be exact.
   await openDatabase(page);
   await page.locator('.node.table:has-text("users")').dblclick();
-  await page.click("#btn-run-all");
+  await runAll(page);
   await page.locator("table.rs").waitFor();
   await page.click("#btn-export");
   await page.selectOption("#export-format", "inserts");

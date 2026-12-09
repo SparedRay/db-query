@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { calls, commandNames, editorText, fireEvent, installBackend, schemaBackend, type Backend, visit } from "./harness";
+import { calls, commandNames, editorText, fireEvent, installBackend, schemaBackend, type Backend, visit, runAll } from "./harness";
 
 /**
  * Tabs remembered across restarts.
@@ -356,7 +356,7 @@ test("S6 — a result is never written down", async ({ page }) => {
       timedOut: false,
     }),
   });
-  await page.click("#btn-run-all");
+  await runAll(page);
   await expect(page.locator("table.rs")).toBeVisible();
   await waitForSave(page);
 

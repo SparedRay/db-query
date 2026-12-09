@@ -91,38 +91,80 @@
                replacing the editor entirely, which this one cannot do
                because it *is* an editor. -->
           <div class="pane-head" id="editor-head">
-            <button id="btn-run" class="mini sql-only" disabled>Run <kbd>Ctrl+Enter</kbd></button>
-            <button id="btn-run-all" class="mini sql-only" disabled>Run all <kbd>Ctrl+Shift+Enter</kbd></button>
-            <button id="btn-cancel" class="mini danger sql-only" hidden>Cancel</button>
+            <!-- Stage 38. One slot for running things.
+                 The FACE runs the statement under the caret, which is the
+                 frequent and recoverable act. `Run all` is under the caret
+                 because running every statement in the buffer is the one you
+                 cannot take back, and the easier click should not be the
+                 irreversible one.
+                 Cancel lives in this same slot and replaces the face while a
+                 query runs, rather than appearing beside it and pushing every
+                 control after it along the row mid-query. -->
+            <span class="split sql-only" id="run-split">
+              <button id="btn-run" class="mini split-face" disabled><span class="btn-label">Run</span><span class="btn-state" hidden></span> <kbd>Ctrl+Enter</kbd></button>
+              <button id="btn-run-more" class="mini split-caret" disabled
+                      aria-haspopup="menu" aria-expanded="false" aria-controls="run-pop"
+                      aria-label="More ways to run"></button>
+              <button id="btn-cancel" class="mini danger" hidden><span class="btn-label">Cancel</span></button>
+              <div class="run-pop" id="run-pop" role="menu" aria-label="More ways to run" hidden>
+                <button id="btn-run-all" class="run-pop-item" role="menuitem" disabled><span class="btn-label">Run all</span><span class="btn-state" hidden></span> <kbd>Ctrl+Shift+Enter</kbd></button>
+              </div>
+            </span>
             <button id="btn-format" class="mini sql-only"
-                    title="Lay out the selection, or the whole tab">Format <kbd>Ctrl+Shift+F</kbd></button>
-            <span id="file-note" class="chip" hidden></span>
-            <!-- A dictionary tab's own band: which connections read this file,
-                 how much it says, and what in it matches nothing. -->
-            <span id="dict-band" class="dict-band" hidden></span>
-            <label class="toggle sql-only" title="Append LIMIT 5000 to unbounded SELECTs">
-              <input type="checkbox" id="chk-autolimit" checked /> Auto-LIMIT
-            </label>
-            <!-- Stage 35. A mode, so the control that acts changes with it:
-                 Run reads Diagnose and wears the warning colour. A toggle that
-                 silently changed what Run did is the bug Stage 34 shipped. -->
-            <label class="toggle sql-only" id="lbl-diagnose"
+                    title="Lay out the selection, or the whole tab"><span class="btn-label">Format</span> <kbd>Ctrl+Shift+F</kbd></button>
+            <!-- Stage 35, moved here by Stage 38. A mode, so it belongs beside
+                 the control it changes rather than among the preferences it
+                 was sitting with: Run reads Diagnose and wears the warning
+                 colour. A toggle that silently changed what Run did is the bug
+                 Stage 34 shipped.
+
+                 Still a checkbox under the paint. `.tgl-btn` makes it look
+                 like the button it acts as, and the input stays the state —
+                 which keeps it a real checkbox for a screen reader and for
+                 the keyboard, and means nothing that reads `.checked` had to
+                 change. -->
+            <label class="toggle tgl-btn sql-only" id="lbl-diagnose"
                    title="Measure the statement instead of returning its rows (Ctrl+Enter)">
-              <input type="checkbox" id="chk-diagnose" /> Diagnose
+              <input type="checkbox" id="chk-diagnose" />
+              <span class="tgl"><span class="btn-label">Diagnose</span></span>
             </label>
-            <label class="toggle sql-only" title="Advisory squiggles only — never blocks Run">
-              <input type="checkbox" id="chk-lint" checked /> Lint
+
+            <!-- The groups: act, then the preferences. The rule goes BETWEEN
+                 them and never inside one, so a narrow pane still wraps at a
+                 boundary — which is the behaviour Stage 34 recorded and this
+                 must not undo. -->
+            <span class="head-rule" aria-hidden="true"></span>
+
+            <label class="toggle tgl-btn sql-only" title="Append LIMIT 5000 to unbounded SELECTs">
+              <input type="checkbox" id="chk-autolimit" checked />
+              <span class="tgl"><span class="btn-label">Auto-LIMIT</span></span>
+            </label>
+            <label class="toggle tgl-btn sql-only" title="Advisory squiggles only — never blocks Run">
+              <input type="checkbox" id="chk-lint" checked />
+              <span class="tgl"><span class="btn-label">Lint</span></span>
             </label>
             <!-- Wrapping is right for reading a statement someone else wrote
                  and wrong for a generated INSERT with four hundred columns,
                  where one logical line becomes a screenful. On by default. -->
-            <label class="toggle" title="Wrap long lines instead of scrolling sideways">
-              <input type="checkbox" id="chk-wrap" checked /> Wrap
+            <label class="toggle tgl-btn" title="Wrap long lines instead of scrolling sideways">
+              <input type="checkbox" id="chk-wrap" checked />
+              <span class="tgl"><span class="btn-label">Wrap</span></span>
             </label>
-            <label class="toggle sql-only" title="Safety net: KILL the query after N seconds. 0 = off">
-              Timeout
-              <input type="number" id="num-timeout" class="num" value="0" min="0" max="3600" />s
+            <!-- Timeout drops its word by design rather than by preference:
+                 the clock and the trailing `s` already say what it is, and
+                 the field needs the room more than the label does. The input
+                 carries the name for anything that cannot see either. -->
+            <label class="toggle tgl-field sql-only" title="Safety net: KILL the query after N seconds. 0 = off">
+              <span class="tgl">
+                <input type="number" id="num-timeout" class="num" value="0" min="0" max="3600"
+                       aria-label="Query timeout in seconds, 0 for none" />s
+              </span>
             </label>
+
+            <span id="file-note" class="chip" hidden></span>
+            <!-- A dictionary tab's own band: which connections read this file,
+                 how much it says, and what in it matches nothing. -->
+            <span id="dict-band" class="dict-band" hidden></span>
           </div>
           <!-- Stage 32 §2. The editor and the no-connection page occupy the
                same cell of a one-cell grid, stacked, rather than one replacing
@@ -261,11 +303,23 @@
             <div class="result-bar" id="result-bar">
               <div class="result-bar-row" id="result-bar-row">
                 <div id="status" class="status"></div>
+                <!-- Stage 38. "With headers" is a VARIANT of Copy, not a peer
+                     of Export, so it sits under Copy's caret. And Close is
+                     past a rule at the far edge: a destructive control next to
+                     the one you aim at is a misclick waiting. -->
                 <div class="result-actions">
-                  <button id="btn-copy" title="Copy the selection (Ctrl+C)">Copy</button>
-                  <button id="btn-copy-head" title="Copy with the header row (Ctrl+Shift+C)">Copy with headers</button>
-                  <button id="btn-export">Export…</button>
-                  <button id="btn-close-results" title="Discard the results below">Close results</button>
+                  <span class="split" id="copy-split">
+                    <button id="btn-copy" class="mini split-face" title="Copy the selection (Ctrl+C)"><span class="btn-label">Copy</span></button>
+                    <button id="btn-copy-more" class="mini split-caret"
+                            aria-haspopup="menu" aria-expanded="false" aria-controls="copy-pop"
+                            aria-label="More ways to copy"></button>
+                    <div class="run-pop" id="copy-pop" role="menu" aria-label="More ways to copy" hidden>
+                      <button id="btn-copy-head" class="run-pop-item" role="menuitem" title="Copy with the header row (Ctrl+Shift+C)"><span class="btn-label">Copy with headers</span> <kbd>Ctrl+Shift+C</kbd></button>
+                    </div>
+                  </span>
+                  <button id="btn-export" class="mini"><span class="btn-label">Export…</span></button>
+                  <span class="head-rule" aria-hidden="true"></span>
+                  <button id="btn-close-results" class="mini" title="Discard the results below"><span class="btn-label">Close results</span></button>
                 </div>
               </div>
               <p id="result-note" class="result-note" hidden></p>
@@ -689,6 +743,16 @@
             <p class="hint">Syntax colours for the SQL editor. Each one is
               written for both the light and the dark theme, so this and the
               theme above are separate choices.</p>
+            <!-- Stage 38. The icon is never optional; the word beside it is.
+                 A label that carries STATE is never hidden by this — with it
+                 off and Diagnose on, Run still reads "Diagnose". -->
+            <label class="toggle">
+              <input type="checkbox" id="set-labels" /> Show button labels
+            </label>
+            <p class="hint">Off, the editor toolbar and the result bar keep
+              their icons and drop their names. Words that say what a control
+              will <em>do</em> — “Diagnose” on the run button, the output view
+              counts — are never hidden.</p>
           </section>
 
           <section class="pane" id="set-pane-editor" role="tabpanel"

@@ -517,6 +517,31 @@ export async function connect(page: Page, extra: Backend = {}) {
   await page.locator("#conn-dialog").waitFor({ state: "hidden" });
 }
 
+/**
+ * Run every statement.
+ *
+ * Since Stage 38 this is not a button in the toolbar: the run control is a
+ * split button whose face runs the statement under the cursor, and `Run all`
+ * sits under its caret — deliberately, because running the whole buffer is
+ * the act you cannot take back. So reaching it is two clicks, and every test
+ * that wants it goes through here rather than repeating the pair.
+ */
+export async function runAll(page: Page) {
+  await page.click("#btn-run-more");
+  await page.click("#btn-run-all");
+}
+
+/**
+ * Copy the selection with its header row.
+ *
+ * Under the Copy button's caret since Stage 38: "with headers" is a variant
+ * of Copy rather than a peer of Export, so it lives in Copy's menu.
+ */
+export async function copyWithHeaders(page: Page) {
+  await page.click("#btn-copy-more");
+  await page.click("#btn-copy-head");
+}
+
 /** Expand the database node so its groups render. */
 export async function openDatabase(page: Page, db = "poc") {
   await page.locator(`.node.db:has-text("${db}")`).click();

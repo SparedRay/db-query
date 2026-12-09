@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { installBackend, rowsResult, visit } from "./harness";
+import { installBackend, rowsResult, visit, runAll , copyWithHeaders } from "./harness";
 
 /**
  * The question Stage 3 could not answer.
@@ -73,7 +73,7 @@ async function connectAndRun(page: import("@playwright/test").Page, result: unkn
   await page.click("#conn-ok");
   await expect(page.locator("#conn-dialog")).toBeHidden();
 
-  await page.click("#btn-run-all");
+  await runAll(page);
   await expect(page.locator("table.rs")).toBeVisible();
 }
 
@@ -89,7 +89,7 @@ test("Copy with headers includes the header row", async ({ page, browserName }) 
     ),
   );
 
-  await page.click("#btn-copy-head");
+  await copyWithHeaders(page);
   const text = await copied(page, browserName);
   if (text === null) return;
 
@@ -129,7 +129,7 @@ test("copies only the selected rows", async ({ page, browserName }) => {
   await page.click('tr[data-row="3"] .rownum', { modifiers: ["Control"] });
   await expect(page.locator("#btn-copy")).toHaveText(/2 rows/);
 
-  await page.click("#btn-copy-head");
+  await copyWithHeaders(page);
   const text = await copied(page, browserName);
   if (text === null) return;
   const lines = text.trim().split("\n");

@@ -11,7 +11,8 @@ import {
   defaultKeymap, history, historyKeymap, indentWithTab, isolateHistory, redo,
 } from "@codemirror/commands";
 import {
-  autocompletion, acceptCompletion, completionKeymap, closeBrackets,
+  autocompletion, acceptCompletion, completionKeymap, closeBrackets, startCompletion,
+  completionStatus,
   type Completion, type CompletionContext, type CompletionResult,
 } from "@codemirror/autocomplete";
 import { search, searchKeymap, highlightSelectionMatches } from "@codemirror/search";
@@ -50,7 +51,7 @@ let tableColumns = new Map<string, { table: string; columns: string[] }>();
 let currentDb = "";
 
 /** Told that something typed `<name>.`, so a caller can load that database. */
-let onQualifier: (name: string) => void = () => {};
+let onQualifier: (name: string, arrived: () => void) => void = () => {};
 
 function key(db: string, table: string) {
   return `${db.toLowerCase()}\u0000${table.toLowerCase()}`;
@@ -121,7 +122,16 @@ function tableRef(raw: string): { table: string; columns: string[] } | undefined
  */
 function columnsInScope(context: CompletionContext): CompletionResult | null {
   const word = context.matchBefore(/[\w$]+/);
-  if (!word && !context.explicit) return null;
+  // **The dot alone is a question** (Stage 38 E3). This used to return null
+  // unless something had been typed or Ctrl+Space pressed, so typing `o.`
+  // never even reached the qualifier branch below — the schema was not
+  // requested until the character *after* the dot, and then was not back
+  // until the character after that. Two keystrokes of nothing, which the old
+  // comment described as "the keystroke that opened the popup is too early"
+  // and which was in fact the whole complaint.
+  const afterDot =
+    context.pos > 0 && context.state.sliceDoc(context.pos - 1, context.pos) === ".";
+  if (!word && !context.explicit && !afterDot) return null;
   const from = word ? word.from : context.pos;
 
   // After a dot, lang-sql already answers with exactly the right columns, and
@@ -134,7 +144,20 @@ function columnsInScope(context: CompletionContext): CompletionResult | null {
   if (from > 0 && context.state.sliceDoc(from - 1, from) === ".") {
     const before = context.state.sliceDoc(Math.max(0, from - 130), from - 1);
     const qualifier = /([\w$`"]+)\s*$/.exec(before)?.[1];
-    if (qualifier) onQualifier(nameParts(qualifier).pop() ?? "");
+    // Report the name so whoever owns the connection can fetch it, and open
+    // the popup when it lands — guarded on the caret not having moved, since
+    // a list appearing under a cursor that has gone elsewhere is worse than
+    // one that arrived late. `refreshCompletionIfOpen` covers the case where
+    // a popup is already open; this covers the case where there is none to
+    // refresh, which is the one the dot alone produces.
+    if (qualifier) {
+      const view = context.view;
+      const at = context.pos;
+      onQualifier(nameParts(qualifier).pop() ?? "", () => {
+        if (!view || view.state.selection.main.head !== at) return;
+        startCompletion(view);
+      });
+    }
     return null;
   }
 
@@ -164,11 +187,26 @@ function columnsInScope(context: CompletionContext): CompletionResult | null {
   // thousand options, and a statement that names no table is almost always
   // about the database you are on. Qualified work is served by the path above,
   // which reads the table the statement actually named.
-  const asked = from < context.pos || context.explicit;
+  //
+  // **And it waits for a second character** (Stage 38 E4). One letter against
+  // every column in the database is a list whose first page is noise however
+  // it is sorted — `a` matches `created_at`, `name`, `parent_id` and four
+  // hundred others, and no ranking rescues that. Two letters cuts it to
+  // something a person can read, and the cost is one keystroke in the case
+  // where the statement has not said what it is about yet.
+  //
+  // A named table is not held to this: those lists are tens of columns, not
+  // thousands, and one letter is a reasonable question to ask of them.
+  // `context.explicit` is Ctrl+Space, which means "show me everything" and is
+  // never second-guessed.
+  const typed = context.pos - from;
+  const asked = typed > 0 || context.explicit;
+  const FALLBACK_MIN_CHARS = 2;
+  const broadEnough = context.explicit || typed >= FALLBACK_MIN_CHARS;
   const everything = [...tableColumns.entries()]
     .filter(([k]) => k.startsWith(`${currentDb.toLowerCase()}\u0000`))
     .map(([, v]) => v);
-  const sources = named.length ? named : asked ? everything : [];
+  const sources = named.length ? named : asked && broadEnough ? everything : [];
   if (!sources.length) return null;
 
   // Which tables each name belongs to, in the order the schema gave them.
@@ -405,7 +443,64 @@ export function createEditor(parent: HTMLElement, hooks: EditorHooks): EditorVie
     bracketMatching(),
     closeBrackets(),
     highlightActiveLine(),
-    autocompletion({ defaultKeymap: false }),
+    autocompletion({
+      defaultKeymap: false,
+
+      // --- Stage 38 E6: the timing, chosen rather than inherited.
+      //
+      // Of seventeen options this call used to set exactly one. The three
+      // delays below were at their defaults, which is a decision nobody made.
+      //
+      // `activateOnTypingDelay` stays at the default 100ms on purpose, and
+      // the documentation says why: it is right "unless your completion
+      // source is very slow and/or doesn't use validFor". `columnsInScope`
+      // is synchronous and does set `validFor`, so both escape clauses miss.
+      activateOnTypingDelay: 100,
+      // 75ms is the default and it is there so that keys pressed before you
+      // could have seen the popup do not go to it. Raised a little, because
+      // the popup now has a shadow and a border to notice and the cost of
+      // being wrong is a keystroke landing in a list you had not read.
+      interactionDelay: 90,
+      // One source is synchronous and the dialect's is too, so nothing is
+      // ever waited for and this never fires. Set so that it is a decision
+      // rather than a default, and so a future async source has to come here
+      // and think about it.
+      updateSyncTime: 100,
+
+      // --- Stage 38 E4: a ceiling.
+      //
+      // The grid holds 5,000 rows and a popup holds about twelve. Rendering
+      // every column of a database into a list nobody can scroll usefully is
+      // the kind of generosity that reads as a bug.
+      maxRenderedOptions: 120,
+
+      // --- Stage 38 E5: ties break on something better than the alphabet.
+      //
+      // CodeMirror sorts by match score and then by `compareCompletions`,
+      // which defaults to `localeCompare` — so among equally good matches you
+      // got the alphabet. `state` before `status` when you typed `stat`, with
+      // nothing about either suggesting which you meant.
+      //
+      // Two rules, in order:
+      //
+      //   1. **Boost wins.** `columnsInScope` already scores a column of a
+      //      table this statement names above one that merely exists in the
+      //      database, and `lang-sql` ranks keywords below both. That
+      //      ordering was being thrown away on every tie.
+      //   2. **Then the shorter name.** Of two columns that match equally
+      //      well, the shorter is the one you were more likely typing toward:
+      //      `status` over `status_changed_at`. Alphabetical only decides
+      //      what is left.
+      compareCompletions: (a, b) =>
+        (b.boost ?? 0) - (a.boost ?? 0) ||
+        a.label.length - b.label.length ||
+        a.label.localeCompare(b.label),
+
+      // Fuzzy matching stays ON. `filterStrict` would mean `id` no longer
+      // offered `order_id`, and matching inside a name is most of what makes
+      // completion worth having on columns named the way real ones are.
+      filterStrict: false,
+    }),
     // An extra completion source beside the dialect's own, rather than an
     // `override` that would replace it: keywords, tables and dotted columns
     // all still come from `@codemirror/lang-sql`, and this adds only the bare
@@ -573,6 +668,31 @@ export function setSchema(view: EditorView, schema: SQLNamespace, defaultSchema?
 }
 
 /**
+ * Ask the completion sources again, if and only if a popup is already open
+ * (Stage 38 E3).
+ *
+ * **The fix for "the keystroke that asked is too early".** Typing `o.` used to
+ * offer nothing, because the columns were still being fetched, and only the
+ * *next* keystroke saw them — which the old comment here described as the
+ * intended behaviour and which was in fact the complaint.
+ *
+ * Called when a schema lands rather than from the asking path, because the
+ * asking path cannot see every case: when the background prefetch is already
+ * loading that database, the catch-up load declines as a duplicate and there
+ * is nothing to hang a callback on. A schema arriving is the one event common
+ * to every route.
+ *
+ * `completionStatus` being non-null is the whole guard. It means a popup is
+ * open at the caret now, so re-asking cannot surprise anybody — no popup
+ * appears where there was none, and nothing opens under a cursor that has
+ * moved on.
+ */
+export function refreshCompletionIfOpen(view: EditorView) {
+  if (completionStatus(view.state) === null) return;
+  startCompletion(view);
+}
+
+/**
  * Register what to do when something types `<name>.` and the namespace has
  * nothing under that name.
  *
@@ -580,7 +700,7 @@ export function setSchema(view: EditorView, schema: SQLNamespace, defaultSchema?
  * knows a name was qualified. Whoever owns the connection decides whether that
  * name is worth a query.
  */
-export function setSchemaLoader(load: (name: string) => void) {
+export function setSchemaLoader(load: (name: string, arrived: () => void) => void) {
   onQualifier = load;
 }
 
