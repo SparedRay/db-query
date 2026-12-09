@@ -1,0 +1,1 @@
+CREATE TABLE skip_four (id INT PRIMARY KEY);

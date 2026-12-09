@@ -506,6 +506,44 @@ body {
 .mig-uptohere { font-family: system-ui, sans-serif; opacity: 0; }
 .mig-row:hover .mig-uptohere, .mig-uptohere:focus-visible { opacity: 1; }
 
+/* --- Stage 39: marking a migration as applied without running it -------- */
+
+/* The mark's own cell, ahead of the row. It is row selection, so it goes where
+   people look for a checkbox — and it is the only place it fits: beside
+   "Apply up to here" it added ~32px to the action cell, which pushed the
+   version column to its 56px minimum and spilled a 14-digit version over the
+   description. The width is fixed and the cell is always drawn, empty or not,
+   so every version still starts at the same x. */
+.mig-view .mig-row { grid-template-columns: 22px minmax(0, 1fr) auto; }
+.mig-pick { display: flex; align-items: center; justify-content: center; }
+/* The row's own left padding moves into this cell, so nothing is indented by
+   introducing it. */
+.mig-view .mig-row > .mig { padding-left: 0; }
+.mig-view .mig-row > .mig-pick { padding-left: 4px; }
+
+/* Quiet until wanted, like `Apply up to here` beside it — but *not* quiet once
+   it is on. A mark changes what Apply will do, so it has to be visible without
+   hovering the row that carries it. */
+.mig-skip { opacity: 0; padding: 2px 4px; }
+.mig-row:hover .mig-skip,
+.mig-skip:focus-visible,
+.mig-skip[aria-pressed="true"] { opacity: 1; }
+.mig-skip svg { width: 13px; height: 13px; }
+.mig-skip[aria-pressed="true"] {
+  color: var(--warn-fg); border-color: var(--warn-fg); background: var(--btn-bg);
+}
+
+/* A marked row: struck through, because the migration is going to be recorded
+   rather than run and the list is the only place that says so before Apply. */
+.mig-skipping .mig .v, .mig-skipping .mig .d { text-decoration: line-through; }
+.mig-skipping .mig .v, .mig-skipping .mig .d, .mig-skipping .mig .s { opacity: .65; }
+/* Spelled out beside the state, because a strikethrough alone reads as
+   "deleted" at least as readily as "not run". */
+.mig-skip-note {
+  grid-column: 1 / -1; font-size: 10.5px; color: var(--warn-fg);
+  text-decoration: none; opacity: 1;
+}
+
 /* The project list (Stage 17). Environments are rows, like databases in the
    schema tree, and each says which saved connection it is — the colour is what
    says "this is prod" before anybody presses Apply. */

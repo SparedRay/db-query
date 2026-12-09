@@ -2837,7 +2837,7 @@ async fn flyway_info(
         std::path::Path::new(&path),
         &environment,
         &["info"],
-        out_of_order_flag(out_of_order),
+        flywaycli::out_of_order_flag(out_of_order),
     )
     .await?;
 
@@ -2879,90 +2879,126 @@ async fn flyway_fingerprint(folders: Vec<String>) -> Result<String, String> {
     )
 }
 
-/// The `-target` flag for "apply up to here", or nothing.
+/// How many invocations one apply may be.
 ///
-/// **The only picking this edition of Flyway allows.** Measured against Flyway
-/// 13.5.0 Community on 2026-09-28: `-cherryPick=4` answers *"Upgrade required:
-/// Cherry pick is not supported by Community"*, while `-target=2` applied V1
-/// and V2 and left V3 and V4 pending. So a selection here is a stopping point,
-/// never a basket.
-///
-/// The value comes from Flyway's own `info` output and travels as its own
-/// argv entry, so there is no shell to escape from. It is still checked
-/// against the shape of a version: anything else — a value starting `-`, above
-/// all — would be read by Flyway as another flag, and a flag we did not mean
-/// to send is not something to pass on trust.
-fn target_flag(target: Option<&str>) -> Vec<String> {
-    let Some(t) = target.map(str::trim).filter(|t| !t.is_empty()) else {
-        return Vec::new();
-    };
-    let shaped = t.starts_with(|c: char| c.is_ascii_digit())
-        && t.chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'));
-    if !shaped {
-        return Vec::new();
-    }
-    vec![format!("-target={t}")]
-}
+/// Each step is a JVM start — ~4.6s measured against 13.5.0 on 2026-12-09 — so
+/// this is about two minutes. A plan longer than this is one that alternates
+/// almost every migration, which is better done in two passes the person can
+/// see the end of than as one that looks like a hang.
+const MAX_STEPS: usize = 24;
 
-/// The `-outOfOrder` flag, or nothing.
+/// Why an apply did not happen, or did not finish.
 ///
-/// Passed only when true. Flyway's own default lives in the project file, and
-/// sending `-outOfOrder=false` would silently override a project that had set
-/// it — which is the opposite of reading the setting from the file.
-fn out_of_order_flag(on: bool) -> Vec<String> {
-    if on {
-        vec!["-outOfOrder=true".to_string()]
-    } else {
-        Vec::new()
-    }
-}
-
-/// Why an apply did not happen.
-///
-/// **A structure rather than a string**, only because one bit of it cannot be
-/// recovered from the text by anybody who is not Flyway: whether the way out
-/// is a repair. The checksum case is invisible in `info` — the migration that
+/// **A structure rather than a string**, for two things that cannot be
+/// recovered from the text by anybody who is not Flyway. Whether the way out
+/// is a repair: the checksum case is invisible in `info` — the migration that
 /// drifted is still reported as `Success` — so without this the app would
-/// print Flyway's instruction to run repair and offer no way to run it.
+/// print Flyway's instruction to run repair and offer no way to run it. And
+/// **how far the plan got**, which matters since Stage 39 made an apply a
+/// sequence: a plan that fails at step 3 of 5 has already written steps 1 and
+/// 2, and a report that says only "it failed" would describe that as nothing
+/// having happened.
 #[derive(Debug, Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ApplyFailed {
     /// Flyway's own words, or ours when we refused before Flyway was reached.
     pub message: String,
     pub suggests_repair: bool,
+    /// Steps that finished. Zero means nothing was written.
+    pub steps_run: u32,
+    /// Steps the plan held. One for every apply this app made before Stage 39.
+    pub steps_planned: u32,
 }
 
 impl ApplyFailed {
-    /// A refusal of ours: never a repair, always our sentence.
+    /// A refusal of ours, before any step ran: never a repair, always our
+    /// sentence.
     fn ours(message: String) -> Self {
         Self {
             message,
             suggests_repair: false,
+            steps_run: 0,
+            steps_planned: 0,
         }
     }
+
+    /// A failure partway through a plan.
+    fn at(message: String, suggests_repair: bool, run: u32, planned: u32) -> Self {
+        Self {
+            message,
+            suggests_repair,
+            steps_run: run,
+            steps_planned: planned,
+        }
+    }
+}
+
+/// What to do with one migration, as the person decided it in front of the
+/// list.
+///
+/// Repeatables are never in here: a repeatable has no version, so it cannot be
+/// a `-target`, and the only thing a plan can do about one is run it first.
+#[derive(Debug, Clone, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Decision {
+    pub version: String,
+    pub action: flywaycli::Action,
 }
 
 /// What an apply did.
 #[derive(Debug, Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Applied {
-    /// How many Flyway says it ran. **Flyway's own count**, not the length of
-    /// the list the UI showed before asking — the two differ exactly when
-    /// something was wrong, which is when it matters.
+    /// How many Flyway says it ran, summed over the plan. **Flyway's own
+    /// count**, not the length of the list the UI showed before asking — the
+    /// two differ exactly when something was wrong, which is when it matters.
     pub executed: u32,
+    /// How many it wrote a history row for without running, summed over the
+    /// plan. Also Flyway's own count: a skip step reports the rows it wrote as
+    /// `migrationsExecuted`, which is the one place that number is not a count
+    /// of SQL that ran.
+    pub skipped: u32,
     /// The schema version afterwards, when Flyway reports one.
     pub target: Option<String>,
     /// The list as it is **now**, read by an `info` that ran in the same
-    /// invocation — free, and fresher than a second process could be.
+    /// invocation as the last step — free, and fresher than a second process
+    /// could be.
     ///
-    /// `None` when there was none to read: a targeted apply, which is not
-    /// batched (see below), or an apply that failed and took the rest of the
-    /// batch down with it. The caller then asks for itself, as it always did.
+    /// `None` when there was none to read: any plan whose last step is bounded,
+    /// which is every targeted apply and every plan that ends in a skip. The
+    /// caller then asks for itself, as it always did.
     pub info: Option<flywaycli::Reading>,
+    /// How many invocations the plan held. One for an apply with nothing
+    /// marked, which is what this app did before Stage 39.
+    pub steps: u32,
 }
 
-/// Apply this connection's pending migrations.
+/// The invocations an apply would be, without running any of them.
+///
+/// **Pure, and it exists so there is one planner rather than two.** The
+/// confirmation has to show the person the sequence they are agreeing to, and
+/// the sequence is decided by a rule — group by action, bound each group at its
+/// last version, run the repeatables first when a skip would swallow them —
+/// that would otherwise be implemented once in Rust to execute and once in
+/// TypeScript to describe. Those two would drift, and the direction of the
+/// drift is a dialog that describes a plan the app does not run.
+///
+/// No process, no database: this is arithmetic on a list the pane already has.
+#[tauri::command]
+fn flyway_plan(
+    decided: Vec<Decision>,
+    pending_repeatable: bool,
+    to_end: bool,
+) -> Vec<flywaycli::Step> {
+    let pairs: Vec<(String, flywaycli::Action)> = decided
+        .iter()
+        .map(|d| (d.version.clone(), d.action))
+        .collect();
+    flywaycli::plan(&pairs, pending_repeatable, to_end)
+}
+
+/// Apply this connection's migrations: run some, mark others as applied
+/// without running them.
 ///
 /// **The one command in this app that changes a database without a statement
 /// the user typed.** Three things guard it, in this order:
@@ -2971,10 +3007,20 @@ pub struct Applied {
 ///   2. [`flyway::write_refusal`], against the file as it reads **now**: the
 ///      target must still be the one confirmed, and no saved connection that
 ///      *is* this environment may be read-only.
+///   3. Every bound in the plan survives [`target_flag`]'s shape rule, or
+///      nothing runs — see [`step_flags`].
+///
+/// **An apply is a sequence since Stage 39, not one invocation.**
+/// `-skipExecutingMigrations` is invocation-wide while `-target` is a ceiling,
+/// so running V1, marking V2 and running V3 cannot be one call. It is
+/// therefore not atomic, and `ApplyFailed` carries how far it got. With
+/// nothing marked the plan is one step and the behaviour is exactly what it
+/// was.
 ///
 /// Flyway's own refusal is returned verbatim. It explains itself well, and a
 /// paraphrase would replace an instruction with a summary.
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 async fn flyway_migrate(
     app: tauri::AppHandle,
     project_id: String,
@@ -2983,8 +3029,17 @@ async fn flyway_migrate(
     program: String,
     out_of_order: bool,
     // "Apply up to here": the last version to run. `None` runs everything
-    // pending, which is Flyway's own default.
+    // pending, which is Flyway's own default. It also tells the plan whether
+    // its trailing step reaches the end of the list.
     target: Option<String>,
+    // What to do with each versioned migration in play, Stage 39. Empty is the
+    // pre-Stage-39 call: the plan is then the single step `target` describes.
+    decided: Vec<Decision>,
+    // Is any repeatable migration pending? If one is, and anything is being
+    // skipped, the plan runs the repeatables first — `-target` does not
+    // exclude them, so a skip step would otherwise mark them as applied
+    // without running them.
+    pending_repeatable: bool,
 ) -> Result<Applied, ApplyFailed> {
     let (path, project, profiles) = flyway_target(&app, &project_id).map_err(ApplyFailed::ours)?;
     if let Some(reason) = flyway::write_refusal(
@@ -2998,80 +3053,144 @@ async fn flyway_migrate(
         return Err(ApplyFailed::ours(reason));
     }
 
-    let mut flags = out_of_order_flag(out_of_order);
-    flags.extend(target_flag(target.as_deref()));
-    // **The refresh rides along, unless this is a targeted apply.**
-    //
-    // Flyway's flags are invocation-wide, and `-target` does not only steer
-    // `migrate`: measured against 13.5.0 on 2026-10-19, `-target=2 migrate
-    // info` reported V3 and V4 as `Above Target` rather than `Pending`, which
-    // `Migration::group()` maps to `Done` — so a batched refresh after "apply
-    // up to here" would show the migrations it deliberately left alone as
-    // though they had run. That path keeps its two invocations.
-    let ops: &[&str] = if target.is_some() {
-        &["migrate"]
+    let steps = if decided.is_empty() {
+        // The one invocation this app ran before Stage 39, built from the
+        // target alone. Kept as its own branch so that the path every existing
+        // caller walks cannot change shape.
+        vec![flywaycli::Step::Run {
+            up_to: target.clone(),
+        }]
     } else {
-        &["migrate", "info"]
+        let pairs: Vec<(String, flywaycli::Action)> = decided
+            .iter()
+            .map(|d| (d.version.clone(), d.action))
+            .collect();
+        // `target.is_none()` is what "reaches the end of the list" means: the
+        // caller slices the list to the target before deciding, so a targeted
+        // apply must keep a bound on its trailing step.
+        flywaycli::plan(&pairs, pending_repeatable, target.is_none())
     };
+
+    if steps.is_empty() {
+        return Err(ApplyFailed::ours(
+            "There was nothing to apply. Refresh the list and try again.".into(),
+        ));
+    }
+    if steps.len() > MAX_STEPS {
+        return Err(ApplyFailed::ours(format!(
+            "This would be {} separate Flyway runs, because the migrations to run and the \
+             ones to mark alternate {} times. Each run starts a JVM, so it would take about \
+             {} minutes. Apply part of the list first — \"Apply up to here\" on a row partway \
+             down — and mark the rest afterwards.",
+            steps.len(),
+            steps.len() - 1,
+            (steps.len() * 46 / 10 + 59) / 60
+        )));
+    }
+
+    let skipping = flywaycli::skip_steps(&steps);
     logbook::info(
         "flyway",
         format!(
-            "applying {environment}, out-of-order {out_of_order}, target {}",
-            target.as_deref().unwrap_or("(all pending)")
+            "applying {environment}, out-of-order {out_of_order}, target {}, \
+             {} step(s), {skipping} of them marking without running",
+            target.as_deref().unwrap_or("(all pending)"),
+            steps.len(),
         ),
     );
-    let out = flywaycli::run(
-        &program_or_default(program),
-        std::path::Path::new(&path),
-        &environment,
-        ops,
-        flags,
-    )
-    .await
-    .map_err(ApplyFailed::ours)?;
 
-    // Before the success shape, always: a refused migrate is an object with
-    // an `error` and nothing else in it.
-    if let Some(c) = flywaycli::complaint(&out.stdout) {
-        logbook::warn(
-            "flyway",
-            format!("migrate refused: {}", c.code.clone().unwrap_or_default()),
-        );
-        // The one thing the renderer cannot work out from the text.
-        return Err(ApplyFailed {
-            suggests_repair: c.suggests_repair(),
-            message: c.message,
-        });
+    let planned = steps.len() as u32;
+    let mut done: u32 = 0;
+    let mut executed: u32 = 0;
+    let mut skipped: u32 = 0;
+    let mut reached: Option<String> = None;
+    let mut info: Option<flywaycli::Reading> = None;
+
+    for step in &steps {
+        let flags = flywaycli::step_flags(step, out_of_order)
+            .map_err(|m| ApplyFailed::at(m, false, done, planned))?;
+        let out = flywaycli::run(
+            &program_or_default(program.clone()),
+            std::path::Path::new(&path),
+            &environment,
+            flywaycli::step_ops(step),
+            flags,
+        )
+        .await
+        .map_err(|m| ApplyFailed::at(m, false, done, planned))?;
+
+        // Before the success shape, always: a refused migrate is an object
+        // with an `error` and nothing else in it.
+        if let Some(c) = flywaycli::complaint(&out.stdout) {
+            logbook::warn(
+                "flyway",
+                format!(
+                    "migrate refused at step {} of {planned}: {}",
+                    done + 1,
+                    c.code.clone().unwrap_or_default()
+                ),
+            );
+            // The flag before the move: it is the one thing the renderer
+            // cannot work out from the text.
+            let repair = c.suggests_repair();
+            return Err(ApplyFailed::at(c.message, repair, done, planned));
+        }
+        let doc: serde_json::Value = serde_json::from_str(&out.stdout).map_err(|e| {
+            ApplyFailed::at(
+                format!("Flyway's answer could not be read as JSON: {e}"),
+                false,
+                done,
+                planned,
+            )
+        })?;
+        if !out.ok() {
+            return Err(ApplyFailed::at(
+                format!(
+                    "Flyway exited with {}. {}",
+                    out.code
+                        .map(|c| c.to_string())
+                        .unwrap_or("no status".into()),
+                    out.stderr.trim()
+                ),
+                false,
+                done,
+                planned,
+            ));
+        }
+
+        // The migrate's own result, whether it came alone or with the info
+        // behind it. `result_for` is the one place that knows the two shapes.
+        let v = flywaycli::result_for(&doc, "migrate").unwrap_or(&doc);
+        let n = v
+            .get("migrationsExecuted")
+            .and_then(|x| x.as_u64())
+            .unwrap_or(0) as u32;
+        // **The one place `migrationsExecuted` does not mean "ran".** On a skip
+        // step it is the number of history rows written, and reporting those
+        // as applied is the single most misleading thing this command could
+        // say.
+        match step {
+            flywaycli::Step::Skip { .. } => skipped += n,
+            _ => executed += n,
+        }
+        if let Some(t) = v.get("targetSchemaVersion").and_then(|x| x.as_str()) {
+            reached = Some(t.to_string());
+        }
+        // Best effort by construction: only the trailing unbounded step batches
+        // an `info`, and a reading that could not be read is a reason to ask
+        // again, never a reason to report a successful apply as failed.
+        if let Ok(r) = flywaycli::Reading::of(&out.stdout) {
+            info = Some(r);
+        }
+        done += 1;
     }
-    let doc: serde_json::Value = serde_json::from_str(&out.stdout).map_err(|e| {
-        ApplyFailed::ours(format!("Flyway's answer could not be read as JSON: {e}"))
-    })?;
-    // The migrate's own result, whether it came alone or with the info behind
-    // it. `result_for` is the one place that knows the two shapes.
-    let v = flywaycli::result_for(&doc, "migrate").unwrap_or(&doc);
-    let executed = v
-        .get("migrationsExecuted")
-        .and_then(|x| x.as_u64())
-        .unwrap_or(0) as u32;
-    if !out.ok() {
-        return Err(ApplyFailed::ours(format!(
-            "Flyway exited with {}. {}",
-            out.code
-                .map(|c| c.to_string())
-                .unwrap_or("no status".into()),
-            out.stderr.trim()
-        )));
-    }
+
     Ok(Applied {
         executed,
-        target: v
-            .get("targetSchemaVersion")
-            .and_then(|x| x.as_str())
-            .map(str::to_string),
-        // Best effort by construction: the apply succeeded, and a refresh that
-        // could not be read is a reason to ask again, never a reason to report
-        // a successful apply as failed.
-        info: flywaycli::Reading::of(&out.stdout).ok(),
+        skipped,
+        target: reached,
+        info,
+        steps: planned,
     })
 }
 
@@ -3135,7 +3254,7 @@ async fn flyway_repair(
         std::path::Path::new(&path),
         &environment,
         &["repair", "info"],
-        out_of_order_flag(out_of_order),
+        flywaycli::out_of_order_flag(out_of_order),
     )
     .await?;
 
@@ -3597,6 +3716,7 @@ pub fn run() {
             assistant_send,
             flyway_version,
             flyway_last_run,
+            flyway_plan,
             assistant_cli_probe,
             assistant_cli_send,
             assistant_cli_cancel,
@@ -3705,20 +3825,28 @@ pub fn run() {
 mod tests {
     use super::*;
 
-    /// **What reaches Flyway when a row says "apply up to here".**
+    /// **The other half of the boundary**: the payload the renderer sends for
+    /// one row's decision, deserialised by the type the command declares.
+    ///
+    /// Asserted against literal JSON for the same reason as
+    /// `the_wire_shape_is_what_the_frontend_reads` in `flywaycli`: a `Decision`
+    /// value built in Rust proves nothing about what serde will accept, and the
+    /// UI tests cannot help because they stub the command away.
     #[test]
-    fn a_version_becomes_a_target_flag() {
-        assert_eq!(target_flag(Some("4")), ["-target=4"]);
-        assert_eq!(target_flag(Some("2.1.3")), ["-target=2.1.3"]);
-        assert_eq!(target_flag(Some(" 4 ")), ["-target=4"], "trimmed");
-    }
-
-    /// No target means Flyway's own default: every pending migration.
-    #[test]
-    fn no_target_sends_no_flag() {
-        assert!(target_flag(None).is_empty());
-        assert!(target_flag(Some("")).is_empty());
-        assert!(target_flag(Some("   ")).is_empty());
+    fn a_decision_is_read_from_the_shape_the_renderer_sends() {
+        let decided: Vec<Decision> = serde_json::from_str(
+            r#"[{"version":"2","action":"skip"},{"version":"3","action":"run"}]"#,
+        )
+        .expect("the renderer's shape");
+        assert_eq!(decided.len(), 2);
+        assert_eq!(decided[0].version, "2");
+        assert_eq!(decided[0].action, flywaycli::Action::Skip);
+        assert_eq!(decided[1].action, flywaycli::Action::Run);
+        // And an action Flyway's vocabulary does not have is refused rather
+        // than quietly read as one of ours.
+        assert!(
+            serde_json::from_str::<Vec<Decision>>(r#"[{"version":"2","action":"maybe"}]"#).is_err()
+        );
     }
 
     /// **Where the statement under the cursor sits**, not just what it says.
@@ -3774,7 +3902,7 @@ mod tests {
             "../../etc/passwd",
         ] {
             assert!(
-                target_flag(Some(odd)).is_empty(),
+                flywaycli::target_flag(Some(odd)).is_empty(),
                 "{odd:?} must not become a flag"
             );
         }

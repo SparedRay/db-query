@@ -34,7 +34,7 @@ flowchart LR
     UI["TypeScript UI<br/>CodeMirror 6, no framework"]
   end
   subgraph RS["Rust — one process"]
-    CMD["97 Tauri commands<br/>lib.rs"]
+    CMD["98 Tauri commands<br/>lib.rs"]
     ENG["Engine trait + Capabilities"]
     SESS["Connection and tab registry<br/>session.rs"]
   end
@@ -78,7 +78,7 @@ Three things cross the line other than commands:
 
 | Direction | Mechanism | Used for |
 |---|---|---|
-| UI → Rust | `invoke` | everything, 97 commands |
+| UI → Rust | `invoke` | everything, 98 commands |
 | Rust → UI | `Channel` (`@tauri-apps/api/core`) | streaming an assistant reply token by token |
 | Rust → UI | window events (`mcp://put-query`, `mcp://put-notes`) | an MCP client asking the app to do something |
 

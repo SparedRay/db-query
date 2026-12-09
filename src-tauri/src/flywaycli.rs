@@ -24,7 +24,7 @@
 
 use std::path::{Path, PathBuf};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 /// What to run when nobody has said otherwise: whatever is on the PATH.
 pub const DEFAULT_PROGRAM: &str = "flyway";
@@ -941,9 +941,587 @@ pub fn fingerprint(folders: &[String]) -> String {
     format!("{h:016x}")
 }
 
+// ----------------------------------------------------------- planning an apply
+
+/// Flyway's own version order: dot-separated numeric segments, compared as
+/// numbers.
+///
+/// **Not a string comparison.** `"10" < "2"` and `"2.5" < "2"` are both true
+/// of text and false of versions. The planner sorts by this and then uses a
+/// group's *last* version as `-target` — and `-target` is a version ceiling,
+/// not a position in a list. So getting the order wrong does not merely
+/// mis-sort the display: it sends a ceiling that covers a migration the person
+/// did not choose.
+///
+/// Flyway splits on `.` and `_` alike, so both are separators here. A segment
+/// that is not a number falls back to comparing its text, which cannot happen
+/// for a version Flyway resolved — `MigrationVersion` requires numeric
+/// segments — but is a defined answer rather than a panic if it ever does.
+///
+/// A shorter version that is otherwise a prefix is the smaller one: `2` comes
+/// before `2.1`.
+pub fn version_cmp(a: &str, b: &str) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    let mut left = a.split(['.', '_']);
+    let mut right = b.split(['.', '_']);
+    loop {
+        match (left.next(), right.next()) {
+            (None, None) => return Ordering::Equal,
+            (None, Some(_)) => return Ordering::Less,
+            (Some(_), None) => return Ordering::Greater,
+            (Some(x), Some(y)) => {
+                let ord = match (x.parse::<u64>(), y.parse::<u64>()) {
+                    (Ok(p), Ok(q)) => p.cmp(&q),
+                    _ => x.cmp(y),
+                };
+                if ord != Ordering::Equal {
+                    return ord;
+                }
+            }
+        }
+    }
+}
+
+/// What an apply does with one migration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Action {
+    /// Flyway runs its SQL, as it always has.
+    Run,
+    /// Flyway writes its schema history row and runs nothing.
+    ///
+    /// **Indistinguishable afterwards from a migration that really ran**, by
+    /// decision: Flyway records no marker, so the only difference in
+    /// `flyway_schema_history` is `execution_time = 0`. A record of our own
+    /// was considered and rejected — not every developer on a project uses
+    /// this app, so a local note would describe only the case that does not
+    /// need describing.
+    Skip,
+}
+
+/// One Flyway invocation in an apply plan.
+///
+/// **An apply used to be one invocation and is now a sequence**, because
+/// `-skipExecutingMigrations` is invocation-wide while `-target` is a ceiling:
+/// the only way to skip one migration and run the next is to stop, change the
+/// flag, and start again. Each step is a JVM start — ~4.6s measured against
+/// 13.5.0 on 2026-12-09 — so the count is worth showing a person before they
+/// agree to it. It is the number of *alternations*, not of migrations.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+// **`rename_all_fields` as well as `rename_all`, and the difference is a bug.**
+// On an enum, `rename_all` renames the *variants*; the fields inside them keep
+// their Rust names unless `rename_all_fields` says otherwise. Without it this
+// sent `up_to` while the frontend read `upTo`, so every bounded step described
+// itself as "run up to and including Vundefined" — and no UI test could see it,
+// because those stub this command and the stub spelled the field correctly.
+// `the_wire_shape_is_what_the_frontend_reads` is the guard.
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum Step {
+    /// `-target=current migrate`: the pending **repeatable** migrations, for
+    /// real, and no versioned migration at all.
+    ///
+    /// **The prologue, and it exists because of a trap.** Measured against
+    /// 13.5.0 on 2026-12-09: `-target` does not exclude repeatables.
+    /// `-target=2 migrate` executed V1, V2 *and* `R__repeat`. So a skip step
+    /// on the same tree marks every pending repeatable as applied without
+    /// running it — in the probe the view was never created and Flyway
+    /// reported it `Success`, which is the quietest way this feature could do
+    /// harm. `-target=current` is the one invocation that runs the repeatables
+    /// and nothing else (executed 1, the view created for real, no versioned
+    /// migration touched), and it works against an empty history.
+    ///
+    /// **Prepended only when the plan's first step is a skip**, because a run
+    /// step applies the pending repeatables itself and in the better order —
+    /// after its own versioned migrations, which is where a view over a new
+    /// table needs to be.
+    ///
+    /// When it is needed there is nothing above it to depend on, so a
+    /// repeatable that reads a table a *pending* migration would have created
+    /// fails here. Measured on the same day: the prologue fails with
+    /// *"Failed to execute script R__repeat.sql"* and leaves a `success = 0`
+    /// row, which blocks every later migrate until a repair. That is Flyway's
+    /// ordinary failure for a repeatable that cannot run, the pane already
+    /// offers Repair, and it is loud — which is the whole argument for it over
+    /// the alternative, where the same repeatable is silently recorded as
+    /// applied and never runs again.
+    Repeatables,
+    /// `migrate`, bounded by `up_to` when there is one.
+    ///
+    /// `None` is the trailing step, and the only step that may batch an `info`
+    /// behind it. `-target` poisons a batched reading: measured against 13.5.0
+    /// on 2026-10-19, `-target=2 migrate info` reported V3 and V4 as `Above
+    /// Target`, which `Migration::group` reads as `Done` — so a refresh behind
+    /// a bounded step would show the migrations it deliberately left alone as
+    /// though they had run.
+    Run { up_to: Option<String> },
+    /// `migrate -skipExecutingMigrations=true`: the history rows, no SQL.
+    ///
+    /// **Always bounded**, and the bound is not a nicety. An unbounded skip
+    /// step marks every pending migration in the project.
+    Skip { up_to: String },
+}
+
+/// Turn one decision per migration into the invocations that carry it out.
+///
+/// `decided` is the versioned migrations in play and what to do with each.
+/// Repeatables are not in it and cannot be: a repeatable has no version, so it
+/// cannot be a `-target`, which is why the only thing a plan can do about one
+/// is run it first.
+///
+/// `to_end` says whether `decided` reaches the end of the pending list. It is
+/// false for "apply up to here", and it is the whole reason the trailing step
+/// is sometimes bounded and sometimes not: an unbounded trailing step means
+/// "and then everything else", which is right for Apply and wrong for a
+/// stopping point.
+///
+/// **Collapses to exactly what this app did before when nothing is skipped**:
+/// one `Run` step, unbounded for Apply and bounded for Apply up to here. That
+/// is deliberate — the path every existing test walks should not change shape
+/// because a feature nobody used was added beside it.
+pub fn plan(decided: &[(String, Action)], pending_repeatable: bool, to_end: bool) -> Vec<Step> {
+    let mut items: Vec<(&str, Action)> = decided.iter().map(|(v, a)| (v.as_str(), *a)).collect();
+    // **Sorted here, not trusted to arrive sorted.** `info`'s order is a
+    // display order, not the apply order: it reports the applied rows first,
+    // so an out-of-order migration comes back last whatever its version — and
+    // under `-outOfOrder=true` that is exactly the migration a plan is most
+    // likely to be about. Sorting by version is what makes a group's last
+    // version the correct ceiling for that group.
+    items.sort_by(|a, b| version_cmp(a.0, b.0));
+
+    let mut steps: Vec<Step> = Vec::new();
+    let mut i = 0;
+    while i < items.len() {
+        let action = items[i].1;
+        let mut j = i;
+        while j + 1 < items.len() && items[j + 1].1 == action {
+            j += 1;
+        }
+        let last = items[j].0.to_string();
+        let trailing = j + 1 == items.len();
+        steps.push(match action {
+            Action::Skip => Step::Skip { up_to: last },
+            Action::Run if trailing && to_end => Step::Run { up_to: None },
+            Action::Run => Step::Run { up_to: Some(last) },
+        });
+        i = j + 1;
+    }
+
+    // **Only when the plan *starts* with a skip.** Measured against 13.5.0 on
+    // 2026-12-09: a run step already applies the pending repeatables itself,
+    // after its own versioned migrations — `-target=1 migrate` executed V1 and
+    // then `R__repeat` — so a plan that opens with a run step has already dealt
+    // with them by the time any skip step is reached, in the order Flyway
+    // normally uses. Prepending a prologue there would run them *before* every
+    // versioned migration instead, which is the one order that can break a
+    // repeatable: they are usually views and procedures over tables the
+    // versioned migrations create.
+    if pending_repeatable && matches!(steps.first(), Some(Step::Skip { .. })) {
+        steps.insert(0, Step::Repeatables);
+    }
+    steps
+}
+
+/// The operations one step runs.
+///
+/// The refresh rides along behind the trailing unbounded step and nowhere
+/// else, for the reason given on [`Step::Run`].
+pub fn step_ops(step: &Step) -> &'static [&'static str] {
+    match step {
+        Step::Run { up_to: None } => &["migrate", "info"],
+        _ => &["migrate"],
+    }
+}
+
+/// How many of a plan's steps write history rows without running SQL.
+pub fn skip_steps(steps: &[Step]) -> usize {
+    steps
+        .iter()
+        .filter(|s| matches!(s, Step::Skip { .. }))
+        .count()
+}
+
+// ------------------------------------------------ flags, one per concern
+//
+// These lived in `lib.rs` until Stage 39 and moved here with the planner,
+// so that everything which decides what reaches Flyway's command line is in
+// one module — and so that the live Flyway test can build a plan's flags
+// with the real builder instead of a copy of it.
+
+/// The `-target` flag for "apply up to here", or nothing.
+///
+/// **A stopping point, never a basket.** Measured against Flyway 13.5.0
+/// Community on 2026-09-28: `-cherryPick=4` answers *"Upgrade required: Cherry
+/// pick is not supported by Community"*, while `-target=2` applied V1 and V2
+/// and left V3 and V4 pending.
+///
+/// Stage 18 §7.2 read that as "arbitrary selection is impossible here", and
+/// Stage 39 found it was only `-cherryPick` that was impossible:
+/// `-skipExecutingMigrations` is not licence-gated, and a ceiling plus that
+/// flag reaches any subset in several invocations. See [`plan`]. This function
+/// is unchanged by it — a bound is still a bound.
+///
+/// The value comes from Flyway's own `info` output and travels as its own
+/// argv entry, so there is no shell to escape from. It is still checked
+/// against the shape of a version: anything else — a value starting `-`, above
+/// all — would be read by Flyway as another flag, and a flag we did not mean
+/// to send is not something to pass on trust.
+pub fn target_flag(target: Option<&str>) -> Vec<String> {
+    let Some(t) = target.map(str::trim).filter(|t| !t.is_empty()) else {
+        return Vec::new();
+    };
+    let shaped = t.starts_with(|c: char| c.is_ascii_digit())
+        && t.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'));
+    if !shaped {
+        return Vec::new();
+    }
+    vec![format!("-target={t}")]
+}
+
+/// The `-outOfOrder` flag, or nothing.
+///
+/// Passed only when true. Flyway's own default lives in the project file, and
+/// sending `-outOfOrder=false` would silently override a project that had set
+/// it — which is the opposite of reading the setting from the file.
+pub fn out_of_order_flag(on: bool) -> Vec<String> {
+    if on {
+        vec!["-outOfOrder=true".to_string()]
+    } else {
+        Vec::new()
+    }
+}
+
+/// The flags one plan step runs with, or why the plan was not started.
+///
+/// **Fails closed rather than silently widening.** [`target_flag`] drops a
+/// value that is not shaped like a version, which for a bounded run step turns
+/// "up to here" into "everything" and for a skip step marks every pending
+/// migration in the project. Before Stage 39 the only value that reached it
+/// had been printed by Flyway moments earlier; a plan is assembled from
+/// several and is worth checking.
+pub fn step_flags(step: &Step, out_of_order: bool) -> Result<Vec<String>, String> {
+    /// A bound that must survive the shape rule, because losing it widens the
+    /// step instead of narrowing it.
+    fn bound(version: &str, what: &str) -> Result<Vec<String>, String> {
+        let flag = target_flag(Some(version));
+        if flag.is_empty() {
+            return Err(format!(
+                "\"{version}\" is not shaped like a migration version, so nothing was run. \
+                 A {what} step without a bound would have covered every pending migration."
+            ));
+        }
+        Ok(flag)
+    }
+
+    let mut flags = out_of_order_flag(out_of_order);
+    match step {
+        // **A literal from this file, never a value from outside it.**
+        // `target_flag` refuses the keywords `current` and `latest` on purpose
+        // — Stage 18 §7.2 — because a keyword arriving in the value behind
+        // "Apply up to here" would make that button a different promise. This
+        // is not that value: it is the prologue's own constant, and `current`
+        // is precisely what it means.
+        Step::Repeatables => flags.push("-target=current".to_string()),
+        Step::Run { up_to: None } => {}
+        Step::Run { up_to: Some(v) } => flags.extend(bound(v, "run")?),
+        Step::Skip { up_to } => {
+            flags.extend(bound(up_to, "skip")?);
+            flags.push("-skipExecutingMigrations=true".to_string());
+        }
+    }
+    Ok(flags)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Named `runs`/`skips` rather than `run`/`skip`: `run` is this module's
+    /// own function, and a helper that shadows it makes the other tests in
+    /// here fail in a way that has nothing to do with what they assert.
+    fn runs(v: &str) -> (String, Action) {
+        (v.to_string(), Action::Run)
+    }
+    fn skips(v: &str) -> (String, Action) {
+        (v.to_string(), Action::Skip)
+    }
+
+    /// **What reaches Flyway when a row says "apply up to here".**
+    #[test]
+    fn a_version_becomes_a_target_flag() {
+        assert_eq!(target_flag(Some("4")), ["-target=4"]);
+        assert_eq!(target_flag(Some("2.1.3")), ["-target=2.1.3"]);
+        assert_eq!(target_flag(Some(" 4 ")), ["-target=4"], "trimmed");
+    }
+    /// No target means Flyway's own default: every pending migration.
+    #[test]
+    fn no_target_sends_no_flag() {
+        assert!(target_flag(None).is_empty());
+        assert!(target_flag(Some("")).is_empty());
+        assert!(target_flag(Some("   ")).is_empty());
+    }
+    /// **What each kind of plan step puts on the command line.**
+    #[test]
+    fn a_step_becomes_its_flags() {
+        assert_eq!(
+            step_flags(&Step::Run { up_to: None }, false).unwrap(),
+            Vec::<String>::new(),
+            "an unbounded run is Flyway's own default and sends nothing"
+        );
+        assert_eq!(
+            step_flags(
+                &Step::Run {
+                    up_to: Some("2".into())
+                },
+                false
+            )
+            .unwrap(),
+            ["-target=2"]
+        );
+        assert_eq!(
+            step_flags(&Step::Skip { up_to: "2".into() }, false).unwrap(),
+            ["-target=2", "-skipExecutingMigrations=true"],
+            "the bound comes first, as it does everywhere else"
+        );
+        assert_eq!(
+            step_flags(&Step::Repeatables, false).unwrap(),
+            ["-target=current"],
+            "the one place this app sends a target keyword, and it is a literal"
+        );
+        assert_eq!(
+            step_flags(&Step::Skip { up_to: "7".into() }, true).unwrap(),
+            [
+                "-outOfOrder=true",
+                "-target=7",
+                "-skipExecutingMigrations=true"
+            ],
+            "out-of-order is the invocation's, so it goes on every step of the plan"
+        );
+    }
+    /// **Fail closed.** `target_flag` drops a value it does not like, which on
+    /// a bounded step would widen it to the whole list — so a step whose bound
+    /// does not survive the shape rule stops the plan instead of running
+    /// unbounded. A skip step is the one that matters: unbounded, it would
+    /// mark every pending migration in the project as applied.
+    #[test]
+    fn a_bound_that_does_not_survive_the_shape_rule_stops_the_plan() {
+        for odd in ["-outOfOrder=true", "latest", "current", "", "  ", "../x"] {
+            let skip = step_flags(&Step::Skip { up_to: odd.into() }, false);
+            let err = skip.expect_err(&format!("{odd:?} must not reach Flyway as a skip bound"));
+            assert!(err.contains("not shaped like a migration version"), "{err}");
+            assert!(
+                err.contains("every pending migration"),
+                "the message has to say what was avoided: {err}"
+            );
+
+            let run = step_flags(
+                &Step::Run {
+                    up_to: Some(odd.into()),
+                },
+                false,
+            );
+            assert!(
+                run.is_err(),
+                "{odd:?} must not turn \"up to here\" into \"everything\""
+            );
+        }
+    }
+    /// **The JSON the frontend actually receives.**
+    ///
+    /// Asserted as text on purpose. Every other test here works with `Step`
+    /// values, and a `Step` value is identical whatever serde calls its
+    /// fields — so the one thing that can be wrong about the boundary is the
+    /// one thing those tests cannot see. The UI tests cannot see it either:
+    /// they stub `flyway_plan`, and a stub spells the field the way the
+    /// renderer expects rather than the way Rust sends it.
+    ///
+    /// This caught `up_to` being sent where `upTo` was read, which rendered
+    /// every bounded step as "Vundefined" in the confirmation.
+    #[test]
+    fn the_wire_shape_is_what_the_frontend_reads() {
+        let steps = vec![
+            Step::Repeatables,
+            Step::Run { up_to: None },
+            Step::Run {
+                up_to: Some("2".into()),
+            },
+            Step::Skip { up_to: "3".into() },
+        ];
+        assert_eq!(
+            serde_json::to_string(&steps).expect("a plan serialises"),
+            r#"[{"kind":"repeatables"},{"kind":"run","upTo":null},{"kind":"run","upTo":"2"},{"kind":"skip","upTo":"3"}]"#
+        );
+    }
+
+    #[test]
+    fn versions_compare_as_numbers_not_as_text() {
+        use std::cmp::Ordering::*;
+        // Every one of these is the opposite of what a string comparison says.
+        assert_eq!(version_cmp("2", "10"), Less);
+        assert_eq!(version_cmp("2.5", "2.10"), Less);
+        assert_eq!(version_cmp("9", "10"), Less);
+        // A prefix is the smaller version.
+        assert_eq!(version_cmp("2", "2.1"), Less);
+        assert_eq!(version_cmp("2.1", "2"), Greater);
+        assert_eq!(version_cmp("3", "3"), Equal);
+        // Flyway reads `_` and `.` alike, so a version from a filename and one
+        // from the history table compare equal.
+        assert_eq!(version_cmp("2_5", "2.5"), Equal);
+    }
+
+    /// **The invariant that keeps this feature from touching the old path.**
+    /// Nothing marked means the plan this app already ran: one invocation.
+    #[test]
+    fn nothing_skipped_is_one_unbounded_step() {
+        let list = [runs("1"), runs("2"), runs("3")];
+        assert_eq!(plan(&list, false, true), vec![Step::Run { up_to: None }]);
+    }
+
+    #[test]
+    fn apply_up_to_here_stays_bounded() {
+        let list = [runs("1"), runs("2")];
+        assert_eq!(
+            plan(&list, false, false),
+            vec![Step::Run {
+                up_to: Some("2".into())
+            }],
+            "a stopping point must not become \"and then everything else\""
+        );
+    }
+
+    #[test]
+    fn a_scattered_skip_alternates() {
+        let list = [
+            runs("1"),
+            skips("2"),
+            runs("3"),
+            skips("4"),
+            runs("5"),
+            runs("6"),
+        ];
+        assert_eq!(
+            plan(&list, false, true),
+            vec![
+                Step::Run {
+                    up_to: Some("1".into())
+                },
+                Step::Skip { up_to: "2".into() },
+                Step::Run {
+                    up_to: Some("3".into())
+                },
+                Step::Skip { up_to: "4".into() },
+                // V5 and V6 are one group, and it reaches the end.
+                Step::Run { up_to: None },
+            ],
+            "five invocations, which is the number of alternations"
+        );
+    }
+
+    #[test]
+    fn consecutive_skips_are_one_step() {
+        let list = [skips("1"), skips("2"), skips("3"), runs("4")];
+        assert_eq!(
+            plan(&list, false, true),
+            vec![Step::Skip { up_to: "3".into() }, Step::Run { up_to: None }],
+            "a contiguous block costs one invocation whatever its size"
+        );
+    }
+
+    #[test]
+    fn skipping_everything_never_leaves_an_unbounded_step() {
+        let list = [skips("1"), skips("2")];
+        assert_eq!(
+            plan(&list, false, true),
+            vec![Step::Skip { up_to: "2".into() }],
+            "an unbounded skip would mark every pending migration in the project"
+        );
+    }
+
+    /// **The test that catches the bug worth catching.** `info` reports the
+    /// applied rows first, so an out-of-order migration arrives last whatever
+    /// its version. Grouped in that order, V2.5 would be the ceiling of a
+    /// group that also held V5 and V6 — or worse, V5's group would carry
+    /// `-target=6` and swallow the migration the person chose to skip.
+    #[test]
+    fn display_order_is_not_apply_order() {
+        let list = [runs("5"), runs("6"), skips("2.5")];
+        assert_eq!(
+            plan(&list, false, true),
+            vec![
+                Step::Skip {
+                    up_to: "2.5".into()
+                },
+                Step::Run { up_to: None },
+            ],
+            "sorted by version, so the skip is bounded at 2.5 and runs first"
+        );
+    }
+
+    #[test]
+    fn a_pending_repeatable_is_run_first_when_the_plan_opens_with_a_skip() {
+        let list = [skips("1"), runs("2")];
+        assert_eq!(
+            plan(&list, true, true),
+            vec![
+                Step::Repeatables,
+                Step::Skip { up_to: "1".into() },
+                Step::Run { up_to: None },
+            ],
+            "else the skip step records the repeatable as applied without running it"
+        );
+    }
+
+    /// **The prologue is not needed when a run step comes first**, and adding
+    /// it there would be actively worse: a run step applies the repeatables
+    /// after its own versioned migrations, which is the order a view over a
+    /// new table needs, while the prologue would put them before everything.
+    #[test]
+    fn a_leading_run_step_deals_with_the_repeatables_itself() {
+        let list = [runs("1"), skips("2"), runs("3")];
+        assert_eq!(
+            plan(&list, true, true),
+            vec![
+                Step::Run {
+                    up_to: Some("1".into())
+                },
+                Step::Skip { up_to: "2".into() },
+                Step::Run { up_to: None },
+            ],
+            "no prologue: V1's step runs the repeatables, so V2's finds none pending"
+        );
+    }
+
+    #[test]
+    fn a_pending_repeatable_costs_nothing_when_nothing_is_skipped() {
+        let list = [runs("1"), runs("2")];
+        assert_eq!(
+            plan(&list, true, true),
+            vec![Step::Run { up_to: None }],
+            "no skip step, no trap, no extra JVM start"
+        );
+    }
+
+    #[test]
+    fn only_the_unbounded_step_refreshes() {
+        assert_eq!(step_ops(&Step::Run { up_to: None }), &["migrate", "info"]);
+        assert_eq!(
+            step_ops(&Step::Run {
+                up_to: Some("2".into())
+            }),
+            &["migrate"]
+        );
+        assert_eq!(step_ops(&Step::Skip { up_to: "2".into() }), &["migrate"]);
+        assert_eq!(step_ops(&Step::Repeatables), &["migrate"]);
+    }
+
+    #[test]
+    fn an_empty_list_plans_nothing() {
+        assert!(plan(&[], true, true).is_empty(), "including the prologue");
+    }
 
     /// **Real output**, taken from Flyway 13.5.0 against the fixture and
     /// trimmed to two migrations. Hand-written JSON here would only ever prove
