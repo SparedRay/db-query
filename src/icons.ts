@@ -103,12 +103,12 @@ export type IconName =
   | "timeout"
   | "copy"
   | "export"
-  // Stage 39, the migrations pane: an arc hopping over a dot — "this one was
-  // gone past without being touched", which is exactly what marking a
-  // migration skipped does. Deliberately not a skip-forward `>|`: at 16px that
-  // is a stroke away from `runAll`'s `>>`, and the two would mean opposite
-  // things on the same row.
-  | "skip";
+  // Stage 39, the migrations pane: the tick in the box that marks a migration
+  // as applied without running it. It began as an arc hopping over a dot —
+  // "gone past without being touched" — which drew well at 16px and not at
+  // all inside a 15px checkbox, where the only thing a glyph has to say is
+  // whether the box is ticked.
+  | "check";
 
 /**
  * Path markup per icon, on a 16×16 grid.
@@ -233,9 +233,9 @@ const PATHS: Record<IconName, string> = {
     '<rect x="5.6" y="5.6" width="7.8" height="7.8" rx="1.3"/>' +
     '<path d="M10.6 5.6v-2.1a1 1 0 00-1-1H3.6a1 1 0 00-1 1v6a1 1 0 001 1h2"/>',
   export: '<path d="M8 10.4V2.6"/><path d="M4.9 5.7L8 2.6l3.1 3.1"/><path d="M3 10.4v2.6a1 1 0 001 1h8a1 1 0 001-1v-2.6"/>',
-  skip:
-    '<path d="M3 11.5q5-7 10 0"/>' +
-    '<circle cx="8" cy="13.1" r="1" fill="currentColor" stroke="none"/>',
+  // Drawn a little heavier than the rest because it is the only icon here that
+  // is read at 11px.
+  check: '<path d="M3.4 8.4l3.2 3.2 6.1-6.8" stroke-width="1.8"/>',
 };
 
 const SVG_NS = "http://www.w3.org/2000/svg";
