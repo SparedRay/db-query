@@ -239,7 +239,9 @@ than a copy of it. `target_flag` still refuses the keywords `current` and
 - [ ] **E7 — Confirmed by use** on Windows against a real project: whether the
       plan reads clearly, whether the invocation count is bearable, and whether
       an `Ignored` row is discoverable through the out-of-order toggle or needs
-      a hint of its own.
+      a hint of its own. *First return in §13: the mechanism was not the
+      problem, the control was — the mark is now a box that is always drawn, and
+      the row has a context menu. The rest of E7 is still open.*
 
 ## 11. Tests
 
@@ -250,6 +252,7 @@ than a copy of it. `target_flag` still refuses the keywords `current` and
 | `flywaycli.rs`, fail-closed | every odd bound — `latest`, `current`, `-outOfOrder=true`, empty — refused for both a run and a skip step |
 | `live_flyway.rs` | the whole plan against a real Flyway and a real MySQL: `skip_two` and `skip_four` absent, `skip_one`, `skip_three` and `skip_view` present, nothing pending, `validate` clean |
 | `live_flyway.rs` | the prologue, and that it fails loudly and names the file when the repeatable cannot run first |
+| `migrations.spec.ts` | the box always drawn and inside its own cell; marking moving neither the box nor the row; the context menu's entries, and the one that names the way back |
 | `migrations.spec.ts` | the mark offered only where it can be carried out; Apply's promise matching it; the decisions reaching the backend; the dialog describing a multi-step plan and not describing a one-step one; recorded counted apart from applied; a partial failure naming the step; a mark forgotten when its migration stops being pending |
 
 ### What the suite could not see
@@ -343,7 +346,59 @@ the workflow has it, against the podman fixture — exit 0, `poc` 6 tables,
 the container reported server 8.4.11 over `--network host`, which is the
 service's own image.
 
-## 13. Still open
+## 13. First use: the mark, redrawn
+
+E7's first report from the daily driver, 2026-12-09, and it was about the
+control rather than the mechanism: the mark was *"only visible on mouseover
+which makes it confusing at the beginning"*, and it *"breaks when selected"*.
+Both were true, and both were measurable.
+
+**Invisible until hovered.** It copied `Apply up to here` beside it, and the
+copy was the mistake: that button is a *shortcut* for something the Apply
+button also does, so hiding it until wanted costs nothing. The mark is not a
+shortcut. It is the only way to express the decision — nothing else on screen
+can make it — and the sole route to a decision cannot be an affordance that
+appears on hover.
+
+**It did not fit.** `.mini` carries a label's geometry, and the mark is
+icon-only: 32px of button in an 18px cell, drawn 7px over the version beside it
+and 3px past the pane's left edge. Inherited, not chosen, and never measured.
+
+**And it moved when pressed.** The note was a line of its own below the row, so
+marking grew the row by 11px and carried the checkbox 6px down with it — the
+control that made the mark slid out from under the pointer that had just
+pressed it, so undoing one meant chasing it. Three arrangements, measured at
+the default 380px pane:
+
+| Where the note goes | Row unmarked | Row marked |
+| --- | --- | --- |
+| A line of its own under the row | 42px | 53px |
+| In the action cell, instead of the button | 42px | 33px |
+| **Over the button, which stays in the layout** | **42px** | **42px** |
+
+The third shipped: `.mig-uptohere` gets `visibility: hidden` and the note is
+laid over it. The row's height is the button's in both states — which matters
+more than it looks, because that button's label **wraps to two lines** at this
+pane width, and where a label wraps is the font's business. A pinned number
+would have held in Chromium and drifted in WebKit, which is the engine that
+ships.
+
+**What it is now.** A 15px box, always drawn: empty when off, filled with a
+tick in `--warn-fg` when on, and the tick shown at 35% while the row is hovered
+as the hint about what pressing it does. Its cell is 18px and 5px of the row's
+own left padding stayed on the row as the gap between the box and the version,
+so the net cost to the description is 11px rather than 10 — 63px, which is the
+number the floor test now names.
+
+**And a context menu**, which the same report asked for. Right-clicking a row
+offers `Open the SQL`, `Apply up to here`, and `Mark as applied, do not run` —
+or `Clear the mark`, because a toggle whose label never changes is a toggle
+nobody can read the state of. It is not a second mechanism: every entry runs
+the same code the row's own controls do. It is the surface that can afford a
+sentence where a 15px box cannot, on the whole row rather than a small target,
+and it is where this app has put a row's actions since the schema tree.
+
+## 14. Still open
 
 **E7 — nothing has been confirmed by use.** Every milestone above is held by a
 test, and what a test cannot answer is whether a five-step plan reads as a
@@ -367,10 +422,11 @@ environment and coming back finds them where they were, and they never carry
 across. The first draft of this section said the opposite; a test now pins the
 real behaviour rather than the claim.
 
-**The description is down to 64px on a pending row** at the default 380px pane,
-measured 2026-12-09. It was 74px before the mark: its cell is 22px wide, but
-the row's 12px left padding moved into it, so the net cost is 10px. The column
-was already tight, and for two reasons that have nothing to do with this stage:
+**The description is down to 63px on a pending row** at the default 380px pane,
+measured 2026-12-09. It was 74px before the mark: the box's cell is 18px wide,
+and 5px of the row's own 12px left padding stayed on the row as the gap between
+the box and the version, so the net cost is 11px. The column was already tight,
+and for two reasons that have nothing to do with this stage:
 
 * `.mig-when` reserves **118px** on every pending row for `Apply up to here`,
   a button that is invisible until the row is hovered;

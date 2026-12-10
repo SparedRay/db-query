@@ -7812,39 +7812,65 @@ function migrationRow(m: FlywayMigration): HTMLElement {
   const pick = elem("span", "mig-pick");
 
   const cell = elem("span", "mig-when");
-  if (m.group === "pending" && m.version) {
-    // **Mark it as applied without running it.** A toggle rather
-    // than an action: nothing happens until Apply, because one migration
-    // cannot be skipped on its own — `-target` is a ceiling, so marking V4
-    // while V2 and V3 are still pending would mark those too. The decision
-    // per row and the apply that carries it out have to be the same gesture.
-    const key = selectedKey();
-    const marked = skipsFor(key).has(m.version);
-    const skip = elem("button", "mini mig-skip") as HTMLButtonElement;
-    skip.append(icon("skip"));
+
+  // **Only a pending versioned migration can be marked.** An applied one has
+  // its history row already, a failed one blocks everything until it is
+  // repaired, and a repeatable has no version so it cannot be a `-target`.
+  const key = selectedKey();
+  const version = m.version ?? "";
+  const markable = m.group === "pending" && !!m.version;
+  const marked = markable && skipsFor(key).has(version);
+
+  /**
+   * Turn the mark on or off.
+   *
+   * A toggle rather than an action: nothing happens until Apply, because one
+   * migration cannot be skipped on its own — `-target` is a ceiling, so
+   * marking V4 while V2 and V3 are still pending would mark those too. The
+   * decision per row and the apply that carries it out have to be the same
+   * gesture.
+   *
+   * Redrawn from the reading already in hand, so toggling never starts a JVM.
+   */
+  const toggleMark = () => {
+    const set = skipsFor(key);
+    if (set.has(version)) set.delete(version);
+    else set.add(version);
+    const held = migrationsReading.get(key);
+    const env = selectedTarget()?.env;
+    if (held) {
+      renderMigrationGroups(held.reading.migrations);
+      if (env) syncApplyButton(env, held.reading.migrations);
+    }
+  };
+
+  if (markable) {
+    // **A checkbox, and it is always on screen.** The first draft was an icon
+    // button at `opacity: 0` until the row was hovered, like `Apply up to
+    // here` beside it. Two things were wrong with that, both reported from
+    // use: a control nobody can see is a control nobody knows about, and the
+    // 32px button overflowed its 22px cell by 7px — it drew *over* the version
+    // beside it and 3px out of the pane's left edge. A box that is always
+    // drawn has a fixed size and needs no hover to be found.
+    const skip = elem("button", "mig-skip") as HTMLButtonElement;
+    skip.append(icon("check"));
     skip.setAttribute("aria-pressed", marked ? "true" : "false");
     // Icon-only: the pane is 380px and the row already carries three columns.
     // D-002 asks for an icon on every control and allows the label to be
     // hidden; it does not allow the name to be unavailable, so it is here.
-    skip.setAttribute("aria-label", `Skip V${m.version}`);
+    skip.setAttribute("aria-label", `Mark V${version} as applied without running it`);
     skip.title =
-      `Mark V${m.version} as applied without running it.\n` +
+      `Mark V${version} as applied without running it.\n` +
       "Flyway writes its schema history row and runs none of its SQL, so it " +
       "stops being reported as pending.\nUse this when it was applied by hand.";
     skip.onclick = (e) => {
       e.stopPropagation();
-      const set = skipsFor(key);
-      if (set.has(m.version as string)) set.delete(m.version as string);
-      else set.add(m.version as string);
-      const held = migrationsReading.get(key);
-      const env = selectedTarget()?.env;
-      if (held) {
-        renderMigrationGroups(held.reading.migrations);
-        if (env) syncApplyButton(env, held.reading.migrations);
-      }
+      toggleMark();
     };
     pick.append(skip);
+  }
 
+  if (markable) {
     // **A stopping point**: `-target=N` applies everything pending up to and
     // including N. Offered only on a versioned migration, because a repeatable
     // one cannot be a target.
@@ -7855,22 +7881,60 @@ function migrationRow(m: FlywayMigration): HTMLElement {
     // something Flyway refuses. Stage 39 found the other route: the mark in
     // `.mig-pick` beside this row, which does not ask Flyway to pick at all.
     const upto = elem("button", "mini mig-uptohere", "Apply up to here") as HTMLButtonElement;
-    upto.title = `Apply everything pending up to and including V${m.version}, in order`;
+    upto.title = `Apply everything pending up to and including V${version}, in order`;
     upto.onclick = (e) => {
       e.stopPropagation();
       void applyMigrations(m.version ?? undefined);
     };
     cell.append(upto);
+
+    if (marked) {
+      // **What will happen, said over the button that would do the opposite.**
+      // It was a line of its own below the row, which grew the row by 11px the
+      // instant it appeared — moving the checkbox out from under the pointer
+      // that had just pressed it, so unmarking meant chasing it. Putting it
+      // *instead* of the button only inverted that: the row then shrank by 9.
+      //
+      // So the button stays in the layout and is hidden, and the note is laid
+      // over it. The row's height is the button's in both states, in both
+      // engines — which `renderMigrationGroups` relies on more than it looks,
+      // since a mark redraws the whole list. A stopping point at the migration
+      // being recorded is the one reading nobody means, so it is not offered.
+      cell.append(elem("span", "mig-skip-note", "will be marked, not run"));
+      // Drawn on the row rather than the button, so the version and the
+      // description can be struck through together.
+      wrap.classList.add("mig-skipping");
+    }
   } else if (m.installedOnUtc) {
     cell.textContent = m.installedOnUtc.replace("T", " ").replace("Z", "");
   }
 
-  // Drawn on the row rather than the button, so the version and description
-  // can be struck through together.
-  if (m.group === "pending" && m.version && skipsFor(selectedKey()).has(m.version)) {
-    wrap.classList.add("mig-skipping");
-    row.append(elem("span", "mig-skip-note", "will be marked, not run"));
-  }
+  // **And the same three things on right click.** The row carries one control
+  // per cell and two of them are quiet until hovered, which is fine for a
+  // shortcut and poor as the only way in. The menu names each action in words,
+  // on the whole row rather than a 22px target, and is where this app already
+  // puts a row's actions — the schema tree has done it since Stage 12.
+  wrap.oncontextmenu = (e) =>
+    contextMenu(e, [
+      {
+        label: `${m.version ? `V${m.version}` : "Repeatable"} \u00b7 ${m.description}`,
+        run: () => {},
+        heading: true,
+      },
+      { label: "Open the SQL", run: () => void openMigration(m) },
+      ...(markable
+        ? [
+            {
+              label: "Apply up to here",
+              run: () => void applyMigrations(m.version ?? undefined),
+            },
+            {
+              label: marked ? "Clear the mark" : "Mark as applied, do not run",
+              run: toggleMark,
+            },
+          ]
+        : []),
+    ]);
 
   wrap.append(pick, row, cell);
   return wrap;

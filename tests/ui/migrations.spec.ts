@@ -2271,13 +2271,13 @@ test("a mark belongs to its environment and survives looking at another", async 
  * **A floor under the description, and the mark reachable.**
  *
  * Measured at the default 380px pane on 2026-12-09: the description was
- * **74px** before the mark existed and is **64px** with it — the mark's cell
- * is 22px wide but the row's 12px left padding moved into it, so the net cost
- * is 10. It is tight because of two things that predate Stage 39 and not
+ * **74px** before the mark existed and is **63px** with it — the box's cell
+ * is 18px wide and 5px of the row's own 12px left padding stayed on the row as
+ * the gap between the box and the version, so the net cost is 11. It is tight because of two things that predate Stage 39 and not
  * because of the mark: a 118px action cell reserved for a button that is
  * invisible until hover, and a 90px state column that reads `PENDING` on every
  * row of a group already headed *Pending*. Reclaiming either is a design
- * change nobody has asked for; see §12 of the Stage 39 tracker.
+ * change nobody has asked for; see §14 of the Stage 39 tracker.
  *
  * So this does not assert a width the design ever promised. It is a floor: if
  * anything else starts eating this column, this fails and names the number.
@@ -2316,8 +2316,128 @@ test("a marked pending row still leaves the description legible", async ({ page 
   expect(widths.pick).toBeGreaterThan(0);
   expect(
     widths.description,
-    `the description is down to ${widths.description}px; it was 64 when this was written ` +
+    `the description is down to ${widths.description}px; it was 63 when this was written ` +
       "and 74 before the mark existed, so something new is eating the column",
   ).toBeGreaterThanOrEqual(60);
 });
 
+
+/**
+ * **A box, on screen, whatever the pointer is doing.**
+ *
+ * The first draft was an icon button at `opacity: 0` until the row was
+ * hovered, like `Apply up to here` beside it. Reported from use: confusing at
+ * the start, because a control nobody can see is a control nobody knows
+ * about. It also did not fit — `.mini`'s own padding made it 32px wide in a
+ * 22px cell, so it drew over the version beside it and past the pane's left
+ * edge. Both halves are pinned here.
+ */
+test("the mark is a box that is always drawn, and it fits its cell", async ({ page }) => {
+  await withProject(page, { flyway_info: () => THREE_PENDING });
+  // Parked away from the list: a hover would defeat the point of this.
+  await page.mouse.move(0, 0);
+
+  const seen = await page
+    .locator('.mig-row:has(.mig .v:text-is("5"))')
+    .evaluate((row) => {
+      const b = row.querySelector(".mig-skip") as HTMLElement;
+      const style = getComputedStyle(b);
+      const box = b.getBoundingClientRect();
+      const cell = (row.querySelector(".mig-pick") as HTMLElement).getBoundingClientRect();
+      const version = (row.querySelector(".mig .v") as HTMLElement).getBoundingClientRect();
+      return {
+        opacity: style.opacity,
+        visibility: style.visibility,
+        width: Math.round(box.width),
+        // Inside its own cell on both sides, and clear of the version: the old
+        // one overflowed by 7px on the right and 3px on the left.
+        insideCell: box.left >= cell.left && box.right <= cell.right,
+        clearOfVersion: Math.round(version.left - box.right),
+      };
+    });
+
+  expect(seen.opacity, "the mark is invisible until the row is hovered").toBe("1");
+  expect(seen.visibility).toBe("visible");
+  expect(seen.width).toBe(15);
+  expect(seen.insideCell, "the mark overflows its cell").toBe(true);
+  expect(seen.clearOfVersion).toBeGreaterThanOrEqual(3);
+});
+
+/**
+ * **Marking a row must not move anything, least of all the box just pressed.**
+ *
+ * The note used to be a line of its own under the row, which grew the row by
+ * 11px the instant it appeared and carried the checkbox 6px down with it — so
+ * undoing a mark meant chasing the control that made it. Replacing `Apply up
+ * to here` with the note instead only inverted that, shrinking the row by 9.
+ * The note is laid over the button, which stays in the layout; this says so in
+ * the only terms that matter.
+ */
+test("marking a row moves nothing, so the box stays under the pointer", async ({ page }) => {
+  await withProject(page, { flyway_info: () => THREE_PENDING });
+  const row = page.locator('.mig-row:has(.mig .v:text-is("5"))');
+
+  const before = { box: await skipToggle(page, "5").boundingBox(), row: await row.boundingBox() };
+  await skipToggle(page, "5").click();
+  await expect(skipToggle(page, "5")).toHaveAttribute("aria-pressed", "true");
+
+  expect(await skipToggle(page, "5").boundingBox(), "the mark moved when it was pressed")
+    .toEqual(before.box);
+  expect(await row.boundingBox(), "the row changed height when it was marked")
+    .toEqual(before.row);
+});
+
+/**
+ * **The same actions on the right button, in words.**
+ *
+ * The row carries one control per cell and `Apply up to here` is still quiet
+ * until hovered, which is fine for a shortcut and poor as the only way in. The
+ * menu is where this app already puts a row's actions, and it is the surface
+ * that can afford a sentence rather than a 15px box.
+ */
+test("the row's actions are on the right button too, and name the way back", async ({ page }) => {
+  await withProject(page, { flyway_info: () => THREE_PENDING });
+  const row = page.locator('.mig-row:has(.mig .v:text-is("5"))');
+  const menu = page.locator(".ctx-menu");
+
+  await row.click({ button: "right" });
+  await expect(menu).toContainText("V5 · index on orders");
+  await expect(menu.locator("button")).toHaveText([
+    "Open the SQL",
+    "Apply up to here",
+    "Mark as applied, do not run",
+  ]);
+
+  await menu.getByText("Mark as applied, do not run").click();
+  await expect(skipToggle(page, "5")).toHaveAttribute("aria-pressed", "true");
+  await expect(page.locator("#btn-mig-view-apply")).toHaveText("Apply 2, mark 1");
+
+  // The entry that undoes it says so: a toggle whose label never changes is a
+  // toggle nobody can tell the state of.
+  await row.click({ button: "right" });
+  await expect(menu.locator("button")).toHaveText([
+    "Open the SQL",
+    "Apply up to here",
+    "Clear the mark",
+  ]);
+});
+
+/**
+ * **And it offers nothing it cannot carry out.** A repeatable has no version,
+ * so it can be neither a `-target` nor a mark — the menu on its row is the
+ * one entry that applies to it, for the same reason the box is not drawn.
+ */
+test("a repeatable's menu offers neither the mark nor a stopping point", async ({ page }) => {
+  await withProject(page, {
+    flyway_info: () => [
+      ...THREE_PENDING,
+      { ...MIGRATIONS[1], version: null, description: "a view", category: "Repeatable" },
+    ],
+  });
+  const row = page.locator('.mig-row:has(.mig .d:text-is("a view"))');
+  await expect(row.locator(".mig-skip")).toHaveCount(0);
+
+  await row.click({ button: "right" });
+  await expect(page.locator(".ctx-menu")).toContainText("Repeatable · a view");
+  await expect(page.locator(".ctx-menu").locator("button")).toHaveText(["Open the SQL"]);
+});
