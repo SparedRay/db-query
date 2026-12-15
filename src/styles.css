@@ -117,6 +117,30 @@
   --chart-from: var(--accent);
   --chart-to: var(--numeric);
   --chart-grid: var(--border);
+  /* The categorical slots, for the one chart whose parts are IDENTITIES rather
+     than one measurement split up: the donut over a result set's own values.
+     Everything else here stays on the three tones above — see the note at the
+     top of `charts.ts` for why that distinction is the whole rule.
+
+     Eight hues in a FIXED order, assigned slot by slot and never cycled. The
+     order is the colour-blindness mechanism, not decoration: it was validated
+     against this app's own chart surface (--bg-raised) rather than against a
+     generic white, and these are the numbers it came back with.
+
+     Dark, on #1d2027: all 8 inside the dark lightness band, chroma >= 0.1,
+     worst adjacent CVD ΔE 10.1 (deutan) and 10.7 (tritan), worst adjacent
+     normal-vision ΔE 21.1, and all 8 clear 3:1 against the surface.
+
+     A ninth category is never a generated hue. Past eight the chart is bars
+     instead, which is the one form that reads a long tail honestly. */
+  --cat-1: #338ced;
+  --cat-2: #e76624;
+  --cat-3: #00a888;
+  --cat-4: #d28e05;
+  --cat-5: #e24d8b;
+  --cat-6: #0aac23;
+  --cat-7: #9887ef;
+  --cat-8: #eb6263;
   --shadow: rgba(0,0,0,.45);
   --backdrop: rgba(0,0,0,.55);
   --code-size: 12px;
@@ -180,6 +204,24 @@
   --chart-faint: #9aa1ad;
   --chart-from: #7eaaf0;
   --chart-to: var(--accent);
+  /* The same eight hues, stepped for the light surface — chosen for it, not
+     flipped from the block above. Validated on #f5f6f8: all 8 inside the light
+     lightness band, chroma >= 0.1, worst adjacent CVD ΔE 11.8 (protan), worst
+     adjacent normal-vision ΔE 20.5.
+
+     Four of them — orange, aqua, yellow and magenta — sit below 3:1 against
+     this surface, which is allowed here under one condition: every slice is
+     named and given its figure in the legend beside the ring, and the whole
+     table is one click away in Results. Colour is never the only thing
+     carrying a part's identity, so the contrast floor is relief, not a gate. */
+  --cat-1: #257de0;
+  --cat-2: #f47230;
+  --cat-3: #00b894;
+  --cat-4: #f2a600;
+  --cat-5: #ee7fac;
+  --cat-6: #008a17;
+  --cat-7: #6a4ce2;
+  --cat-8: #ec4647;
   --shadow: rgba(15,23,42,.14);
   --backdrop: rgba(15,23,42,.35);
   color-scheme: light;
@@ -2814,6 +2856,66 @@ button .spinner {
 .tone-from { background: var(--chart-from); }
 .tone-to { background: var(--chart-to); }
 
+/* The categorical slots, as a fill for a swatch and as a stroke for an arc.
+   Both, because the donut's legend and its ring have to be the same colour and
+   one of them is SVG. `other` is the folded tail and is deliberately the
+   de-emphasis neutral: it is not a ninth category, it is the absence of eight. */
+.cat-1 { background: var(--cat-1); }
+.cat-2 { background: var(--cat-2); }
+.cat-3 { background: var(--cat-3); }
+.cat-4 { background: var(--cat-4); }
+.cat-5 { background: var(--cat-5); }
+.cat-6 { background: var(--cat-6); }
+.cat-7 { background: var(--cat-7); }
+.cat-8 { background: var(--cat-8); }
+.cat-other { background: var(--chart-quiet); }
+.chart-arc.cat-1 { stroke: var(--cat-1); }
+.chart-arc.cat-2 { stroke: var(--cat-2); }
+.chart-arc.cat-3 { stroke: var(--cat-3); }
+.chart-arc.cat-4 { stroke: var(--cat-4); }
+.chart-arc.cat-5 { stroke: var(--cat-5); }
+.chart-arc.cat-6 { stroke: var(--cat-6); }
+.chart-arc.cat-7 { stroke: var(--cat-7); }
+.chart-arc.cat-8 { stroke: var(--cat-8); }
+.chart-arc.cat-other { stroke: var(--chart-quiet); }
+
+/* The donut. The ring and the legend sit side by side and wrap to a stack when
+   the pane is narrow — the legend is the half that carries the figures, so it
+   is the half that gets the room. */
+.chart-donut {
+  display: flex; align-items: center; gap: 22px; flex-wrap: wrap;
+}
+.chart-ring { position: relative; width: 148px; height: 148px; flex: none; }
+.chart-ring-svg { width: 100%; height: 100%; display: block; }
+/* No fill, and a butt cap: a round cap would overrun the 2px gap that keeps
+   two adjacent slices apart, which is the one thing holding them apart for a
+   reader who cannot tell the hues apart. */
+.chart-arc { fill: none; stroke-width: 16; stroke-linecap: butt; }
+.chart-ring-mid {
+  position: absolute; inset: 0; display: flex; flex-direction: column;
+  align-items: center; justify-content: center; gap: 1px;
+  pointer-events: none; text-align: center;
+}
+/* Text tokens, never a series colour. */
+.chart-ring-total {
+  font-size: 17px; font-weight: 700; color: var(--fg-strong);
+  font-variant-numeric: tabular-nums; line-height: 1.1;
+}
+.chart-ring-note { font-size: 10px; color: var(--fg-dim); }
+/* Down the side of the ring rather than across under it: eight names wrap into
+   an unreadable block when they are laid out in a row. */
+.chart-donut > .chart-legend {
+  flex: 1 1 200px; flex-direction: column; flex-wrap: nowrap; gap: 4px;
+}
+.chart-donut > .chart-legend .chart-key { width: 100%; }
+.chart-key-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chart-donut .chart-key-name { flex: 1 1 auto; }
+.chart-donut .chart-key-val { margin-left: auto; }
+.chart-key-share {
+  color: var(--fg-dim); font-variant-numeric: tabular-nums;
+  width: 40px; text-align: right; flex: none;
+}
+
 /* The plot. Positioned, so the gridlines can span it. */
 .chart-plot { position: relative; }
 .chart-grid { position: absolute; inset: 0; pointer-events: none; }
@@ -3007,6 +3109,28 @@ button .spinner {
   flex: 1 1 auto; min-height: 0; overflow: auto;
   padding: 10px 12px 14px; display: flex; flex-direction: column; gap: 12px;
 }
+
+/* Stage 40. The Chart view, laid out like the diagnosis pane beside it: one
+   scrolling region under the result-set strip, which Chart keeps. */
+.chart-pane {
+  flex: 1 1 auto; min-height: 0; overflow: auto;
+  padding: 12px 14px 16px; display: flex; flex-direction: column; gap: 12px;
+}
+.chart-pane > .empty { margin: auto; max-width: 52ch; text-align: center; }
+.chart-pane > .empty p { margin: 0 0 10px; line-height: 1.6; }
+/* Capped, and left-aligned rather than centred. The output pane is as wide as
+   the window; a legend stretched across all of it puts a name and its figure
+   half a metre apart on a wide screen, and a bar chart whose rows are 1200px
+   long is a ruler, not a comparison. */
+.chart-pane > .chart-donut { max-width: 640px; }
+.chart-pane > .chart-plot, .chart-pane > .chart-note { max-width: 760px; }
+.chart-head { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
+/* The title says what is plotted against what. It is the axis labels this
+   chart does not otherwise have, so it is a heading rather than a caption. */
+.chart-title {
+  margin: 0; font-size: 12.5px; font-weight: 600; color: var(--fg-strong);
+}
+.chart-sub { font-size: 11px; color: var(--fg-dim); }
 
 .diag-empty { margin: auto; text-align: center; max-width: 46ch; color: var(--fg-dim); }
 .diag-empty-title { margin: 0 0 4px; color: var(--fg); font-weight: 600; }

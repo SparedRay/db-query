@@ -48,6 +48,7 @@ import {
   type Recipe,
   type CliStatus,
   type Provider,
+  type ScriptResult,
 } from "./api";
 import { copyAndReport, copyText, wireCopyButton } from "./clipboard";
 import { choose, showValue } from "./dialog";
@@ -63,7 +64,8 @@ import { contextMenu } from "./menu";
 import { busyOutline, icon, type IconName } from "./icons";
 import { columnIcon } from "./coltype";
 import { applyTreeFilter, type SchemaLookup } from "./treefilter";
-import { ResultView, cellText, resultSets } from "./grid";
+import { ResultView, cellText, resultSets, type ResultsFor } from "./grid";
+import { paintChart } from "./chartview";
 import { paintDiagnoses } from "./diagnose";
 import { TabManager, clearResult, type OutputView, type ScriptTab } from "./tabs";
 import {
@@ -263,12 +265,14 @@ const els = {
   resViewResults: $<HTMLButtonElement>("res-view-results"),
   resViewSequence: $<HTMLButtonElement>("res-view-sequence"),
   resViewDiagnosis: $<HTMLButtonElement>("res-view-diagnosis"),
+  resViewChart: $<HTMLButtonElement>("res-view-chart"),
   resCountResults: $<HTMLElement>("res-count-results"),
   resCountSequence: $<HTMLElement>("res-count-sequence"),
   resCountDiagnosis: $<HTMLElement>("res-count-diagnosis"),
   sequence: $<HTMLElement>("sequence"),
   sequencePane: $<HTMLElement>("sequence-pane"),
   diagnosisPane: $<HTMLElement>("diagnosis-pane"),
+  chartPane: $<HTMLElement>("chart-pane"),
   seqFilters: $<HTMLElement>("seq-filters"),
   seqAll: $<HTMLButtonElement>("seq-all"),
   seqChanges: $<HTMLButtonElement>("seq-changes"),
@@ -2520,12 +2524,19 @@ function revealSequenceEntry(run: SequenceRun, entry: SequenceEntry) {
 function showSurface(tab: ScriptTab) {
   const seq = tab.outputView === "sequence";
   const diag = tab.outputView === "diagnosis";
-  const grid = !seq && !diag;
-  els.resultTabs.hidden = !grid;
+  const chart = tab.outputView === "chart";
+  const grid = !seq && !diag && !chart;
+  // **The result-set strip stays up in Chart.** Which result set you are
+  // looking at and which view you are looking at it in are different
+  // questions, and the strip answers the first one for both — so a script that
+  // returned three tables can be charted one table at a time without going
+  // back to Results to choose.
+  els.resultTabs.hidden = !grid && !(chart && !!tab.result);
   els.grid.hidden = !grid;
   els.resultBarRow.hidden = !grid;
   els.sequencePane.hidden = !seq;
   els.diagnosisPane.hidden = !diag;
+  els.chartPane.hidden = !chart;
   paintViewSwitch(tab);
 }
 
@@ -2537,6 +2548,10 @@ function showResultsInner(tab: ScriptTab) {
   }
   if (tab.outputView === "diagnosis") {
     paintDiagnoses(els.diagnosisPane, tab.diagnoses, tab.diagnoseSkipped, diagnoseDeps);
+    return;
+  }
+  if (tab.outputView === "chart") {
+    showChart(tab);
     return;
   }
   if (tab.busy) {
@@ -2557,19 +2572,73 @@ function showResultsInner(tab: ScriptTab) {
     );
     return;
   }
-  results.show({
-    result: tab.result,
+  results.show(gridOptions(tab, tab.result));
+}
+
+/**
+ * Everything the grid needs for this tab.
+ *
+ * Shared with the Chart view, which keeps this view's result-set strip alive
+ * above its own picture — one call site, so the two cannot drift about which
+ * set is selected or what a click on a tab does.
+ */
+function gridOptions(tab: ScriptTab, result: ScriptResult): ResultsFor {
+  return {
+    result,
     activeIndex: tab.activeResultIndex,
     widths: tab.colWidths,
     scrollTop: tab.scrollTop,
     selection: tab.colSelection,
-    onSelect: (i) => { tab.activeResultIndex = i; },
+    onSelect: (i) => {
+      tab.activeResultIndex = i;
+      // In Chart the result set *is* the picture, so choosing another one has
+      // to redraw it. In Results the grid has already drawn it itself.
+      if (tab.outputView === "chart") showChart(tab);
+    },
     onScrolled: (top) => { tab.scrollTop = top; },
     onSelectionChanged: () => refreshExportBar(),
     onCloseStatement: (i) => closeStatement(tab, i),
     onRevealStatement: (i) => revealStatement(tab, i),
     emptyHint: emptyRunHint(tab),
-  });
+  };
+}
+
+/**
+ * The Chart view: one picture of the result set the strip has selected.
+ *
+ * It draws from the rows already in the tab and asks the server nothing, so a
+ * result whose connection has since gone away still charts.
+ */
+function showChart(tab: ScriptTab) {
+  const onShowResults = () => setOutputView(tab, "results");
+  const say = (message: string) => paintChart(els.chartPane, null, { message, onShowResults });
+
+  // The same three sentences Results gives, so the two views never disagree
+  // about whether there is anything to look at.
+  if (tab.busy) {
+    say(tab.result ? "Running\u2026 the previous result is superseded." : "Running\u2026");
+    return;
+  }
+  if (tab.error) return say(tab.error);
+  if (!tab.result) {
+    return say(connected ? "No results yet. Ctrl+Enter to run." : "Not connected.");
+  }
+
+  // Keeps the strip above the chart current, and makes a click on one of its
+  // tabs redraw the picture.
+  results.show(gridOptions(tab, tab.result));
+  const outcome = tab.result.statements[results.activeIndex()]?.outcome;
+  if (outcome?.type !== "rows") {
+    return say(
+      "That statement returned no rows. A chart needs a result set \u2014 the run's " +
+        "other statements are in Sequence.",
+    );
+  }
+  paintChart(
+    els.chartPane,
+    { columns: outcome.columns, rows: outcome.rows, truncated: outcome.truncated },
+    { onShowResults },
+  );
 }
 
 /**
@@ -3308,6 +3377,7 @@ function paintViewSwitch(tab: ScriptTab | null) {
   els.resViewResults.setAttribute("aria-pressed", String(showing === "results"));
   els.resViewSequence.setAttribute("aria-pressed", String(showing === "sequence"));
   els.resViewDiagnosis.setAttribute("aria-pressed", String(showing === "diagnosis"));
+  els.resViewChart.setAttribute("aria-pressed", String(showing === "chart"));
   // **Result sets, not statements.** The strip holds one tab per result set
   // since Stage 29.1, and a count that said otherwise would be a figure the
   // view below it contradicts.
@@ -3379,6 +3449,7 @@ for (const [el, view] of [
   [els.resViewResults, "results"],
   [els.resViewSequence, "sequence"],
   [els.resViewDiagnosis, "diagnosis"],
+  [els.resViewChart, "chart"],
 ] as [HTMLButtonElement, OutputView][]) {
   el.onclick = () => {
     const tab = tabs?.active();

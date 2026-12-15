@@ -28,7 +28,7 @@ export type TabKind = "sql" | "dictionary";
  * Which of the output pane's views a tab is reading (Stage 29; Diagnosis added
  * in Stage 35).
  */
-export type OutputView = "results" | "sequence" | "diagnosis";
+export type OutputView = "results" | "sequence" | "diagnosis" | "chart";
 
 export interface ScriptTab {
   /** Stable for the tab's whole life; this is what the backend keys on. */

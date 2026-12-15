@@ -1,0 +1,323 @@
+import { expect, test, type Page } from "@playwright/test";
+import { calls, connect, rowsResult } from "./harness";
+
+/**
+ * Stage 40 §4.4: the Chart view.
+ *
+ * What is actually worth guarding here is the *choice*. The marks themselves
+ * are `charts.ts`, which Stage 33 already tested; what is new is a rule that
+ * reads a result's column types and decides what the picture should be — and
+ * that rule is wrong in a way nobody notices if it quietly picks the same chart
+ * for everything.
+ */
+
+type Col = { name: string; sqlType?: string };
+
+async function chartOf(page: Page, columns: Col[], rows: unknown[][], truncated = false) {
+  await connect(page, {
+    statement_at_cursor: () => ({ sql: "SELECT 1", start: 0 }),
+    run_script: () => rowsResult(columns, rows, { truncated }),
+  });
+  await page.locator(".cm-content").click();
+  await page.keyboard.type("SELECT 1");
+  await page.keyboard.press("Control+Enter");
+  await expect(page.locator("#grid tbody tr")).not.toHaveCount(0);
+  await page.click("#res-view-chart");
+  await expect(page.locator("#chart-pane")).toBeVisible();
+}
+
+/** The legend, as the reader sees it: name, figure and share per row. */
+const legend = (page: Page) =>
+  page.locator("#chart-pane .chart-key").evaluateAll((keys) =>
+    keys.map((k) => ({
+      name: k.querySelector(".chart-key-name")?.textContent ?? "",
+      value: k.querySelector(".chart-key-val")?.textContent ?? "",
+      share: k.querySelector(".chart-key-share")?.textContent ?? "",
+    })),
+  );
+
+const STATUS = [
+  ...Array.from({ length: 50 }, () => ["open"]),
+  ...Array.from({ length: 30 }, () => ["closed"]),
+  ...Array.from({ length: 20 }, () => ["pending"]),
+];
+
+/**
+ * **One text column is a question about proportions, so it gets the donut.**
+ *
+ * The shares are computed by the chart from the values, never passed in, and
+ * the legend repeats every slice's name beside its figure — which is both the
+ * identity-is-never-colour-alone rule and the relief that lets the lighter
+ * slots sit below 3:1 on the light surface.
+ */
+test("one text column is charted as a donut, with the shares worked out", async ({ page }) => {
+  await chartOf(page, [{ name: "status" }], STATUS);
+
+  await expect(page.locator("#chart-pane .chart-title")).toHaveText("Rows by status");
+  await expect(page.locator("#chart-pane .chart-ring")).toBeVisible();
+  // The total in the middle, and what it counts.
+  await expect(page.locator("#chart-pane .chart-ring-total")).toHaveText("100");
+  await expect(page.locator("#chart-pane .chart-ring-note")).toHaveText("rows");
+
+  // Largest first, which is what makes a ring readable at all.
+  expect(await legend(page)).toEqual([
+    { name: "open", value: "50", share: "50%" },
+    { name: "closed", value: "30", share: "30%" },
+    { name: "pending", value: "20", share: "20%" },
+  ]);
+});
+
+/**
+ * **The arcs are the palette's slots, in order, and each one is separated from
+ * its neighbour.** The 2px of surface between fills is the secondary encoding
+ * the method requires; without it two adjacent hues that a colour-blind reader
+ * cannot tell apart become one arc.
+ */
+test("the ring's slices take the categorical slots in fixed order", async ({ page }) => {
+  await chartOf(page, [{ name: "status" }], STATUS);
+
+  const arcs = page.locator("#chart-pane .chart-arc");
+  await expect(arcs).toHaveCount(3);
+  expect(await arcs.evaluateAll((a) => a.map((n) => n.getAttribute("class")))).toEqual([
+    "chart-arc cat-1",
+    "chart-arc cat-2",
+    "chart-arc cat-3",
+  ]);
+
+  // Three distinct strokes, resolved from the tokens rather than asserted as
+  // hex: the themes carry different values for the same slots.
+  const strokes = await arcs.evaluateAll((a) => a.map((n) => getComputedStyle(n).stroke));
+  expect(new Set(strokes).size, "two slices were drawn in the same colour").toBe(3);
+
+  // Each slice is shorter than its own share by the gap, so no two touch.
+  const dashes = await arcs.evaluateAll((a) =>
+    a.map((n) => Number(n.getAttribute("stroke-dasharray")?.split(" ")[0] ?? 0)),
+  );
+  expect(dashes[0]).toBeLessThan(50);
+  expect(dashes[0]).toBeGreaterThan(49);
+  expect(dashes.reduce((x, y) => x + y, 0)).toBeLessThan(100);
+});
+
+/**
+ * **Past the palette's eight slots the chart becomes bars, never a ninth hue.**
+ *
+ * Nine distinct values. A generated ninth colour is indistinguishable from one
+ * of the eight under colour blindness, so the form changes instead — bars are
+ * the one part-to-whole shape that reads a long tail honestly.
+ */
+test("more parts than the palette has slots is drawn as bars", async ({ page }) => {
+  const rows = Array.from({ length: 9 }, (_, i) =>
+    Array.from({ length: i + 1 }, () => [`k${i}`]),
+  ).flat();
+  await chartOf(page, [{ name: "bucket" }], rows);
+
+  await expect(page.locator("#chart-pane .chart-ring")).toHaveCount(0);
+  await expect(page.locator("#chart-pane .chart-row")).toHaveCount(9);
+  // One hue, and no row drained: nothing in this chart is "the finding".
+  const fills = await page
+    .locator("#chart-pane .chart-fill")
+    .evaluateAll((f) => f.map((n) => n.className));
+  expect(new Set(fills)).toEqual(new Set(["chart-fill tone-mark"]));
+});
+
+/**
+ * **A numeric column beside the text one stops being a row count and becomes a
+ * sum**, which is what anybody writing `SELECT country, total` meant.
+ */
+test("a numeric column is summed, and the title says so", async ({ page }) => {
+  await chartOf(
+    page,
+    [{ name: "country" }, { name: "total", sqlType: "DECIMAL(12,2)" }],
+    [
+      ["PT", "10.50"],
+      ["PT", "4.50"],
+      ["IE", "20"],
+      ["IE", null],
+    ],
+  );
+
+  await expect(page.locator("#chart-pane .chart-title")).toHaveText("Sum of total by country");
+  await expect(page.locator("#chart-pane .chart-ring")).toHaveCount(0);
+  const names = await page
+    .locator("#chart-pane .chart-name")
+    .evaluateAll((n) => n.map((e) => e.textContent));
+  const values = await page
+    .locator("#chart-pane .chart-val")
+    .evaluateAll((n) => n.map((e) => e.textContent));
+  // IE's NULL contributes nothing but does not remove the group, exactly as
+  // `SUM` has it. And a DECIMAL arrives as a string: parsed, not skipped.
+  expect(names).toEqual(["IE", "PT"]);
+  expect(values).toEqual(["20", "15"]);
+});
+
+/**
+ * **A temporal column is time order, not size order — and it is bucketed.**
+ *
+ * `created_at` down a table of orders is distinct in nearly every row, so a
+ * chart of it value by value draws one bar per row and says nothing. The day is
+ * the bucket, and the bars stay chronological even though the middle day is the
+ * biggest: a time axis that reordered itself by size would not be a time axis.
+ */
+test("a timestamp column is bucketed by day and kept in time order", async ({ page }) => {
+  await chartOf(
+    page,
+    [
+      { name: "placed_at", sqlType: "DATETIME" },
+      { name: "units", sqlType: "INT" },
+    ],
+    [
+      ["2026-03-04 09:12:41", 3],
+      ["2026-03-04 17:55:02", 4],
+      ["2026-03-05 08:01:00", 20],
+      ["2026-03-06 23:59:59", 5],
+    ],
+  );
+
+  await expect(page.locator("#chart-pane .chart-title")).toHaveText("Sum of units by placed_at");
+  const names = await page
+    .locator("#chart-pane .chart-name")
+    .evaluateAll((n) => n.map((e) => e.textContent));
+  const values = await page
+    .locator("#chart-pane .chart-val")
+    .evaluateAll((n) => n.map((e) => e.textContent));
+  expect(names).toEqual(["2026-03-04", "2026-03-05", "2026-03-06"]);
+  expect(values).toEqual(["7", "20", "5"]);
+});
+
+/**
+ * And a result that turns out to span one day keeps its timestamps, because
+ * there the detail is the shape rather than noise around it.
+ */
+test("a result inside one day is charted by its timestamps", async ({ page }) => {
+  await chartOf(
+    page,
+    [
+      { name: "placed_at", sqlType: "DATETIME" },
+      { name: "units", sqlType: "INT" },
+    ],
+    [
+      ["2026-03-04 09:12:41", 3],
+      ["2026-03-04 17:55:02", 4],
+    ],
+  );
+  const names = await page
+    .locator("#chart-pane .chart-name")
+    .evaluateAll((n) => n.map((e) => e.textContent));
+  expect(names).toEqual(["2026-03-04 09:12:41", "2026-03-04 17:55:02"]);
+});
+
+/**
+ * **A result with nothing to group by says which part is missing.**
+ *
+ * An empty panel would leave somebody guessing whether the view is broken. The
+ * way back to the numbers is on the same screen, because the chart is a reading
+ * of a table and the table is the thing they came from.
+ */
+test("a result of only numbers says why it cannot be charted", async ({ page }) => {
+  await chartOf(
+    page,
+    [
+      { name: "a", sqlType: "INT" },
+      { name: "b", sqlType: "INT" },
+    ],
+    [
+      [1, 2],
+      [3, 4],
+    ],
+  );
+
+  await expect(page.locator("#chart-pane .empty")).toContainText("all numbers");
+  await expect(page.locator("#chart-pane .chart-ring")).toHaveCount(0);
+
+  await page.locator("#chart-pane button", { hasText: "Show the rows" }).click();
+  await expect(page.locator("#grid")).toBeVisible();
+  await expect(page.locator("#res-view-results")).toHaveAttribute("aria-pressed", "true");
+});
+
+/**
+ * **A chart of a truncated result says it is a chart of a sample.**
+ *
+ * This is the one that would otherwise be a lie: a run carries an auto-LIMIT,
+ * so a donut over the first page of a large table looks exactly like a donut
+ * over the whole of it.
+ */
+test("a truncated result is charted with a warning that it is a sample", async ({ page }) => {
+  await chartOf(page, [{ name: "status" }], STATUS, true);
+  await expect(page.locator("#chart-pane .chart-note")).toContainText(
+    "not of the whole table",
+  );
+});
+
+/** The view switch marks Chart, and the other three surfaces go away. */
+test("the chart view is one of the four", async ({ page }) => {
+  await chartOf(page, [{ name: "status" }], STATUS);
+  await expect(page.locator("#res-view-chart")).toHaveAttribute("aria-pressed", "true");
+  await expect(page.locator("#res-view-results")).toHaveAttribute("aria-pressed", "false");
+  await expect(page.locator("#sequence-pane")).toBeHidden();
+  await expect(page.locator("#diagnosis-pane")).toBeHidden();
+  await expect(page.locator("#grid")).toBeHidden();
+});
+
+/**
+ * **The result-set strip stays up in Chart, and it still chooses.**
+ *
+ * Which table you are charting and which view you are in are different
+ * questions. A script that returned two tables can be charted one at a time
+ * without going back to Results to pick — and the picture follows the strip,
+ * which is the thing that would silently go stale if the chart read the tab's
+ * remembered index instead of the one the grid clamped it to.
+ *
+ * (One result set draws no strip at all — the grid's own rule since Stage 29.1,
+ * because tabs over a single table are noise. Hence two here.)
+ */
+test("the strip stays above the chart and picks which result it draws", async ({ page }) => {
+  const first = rowsResult([{ name: "status" }], STATUS);
+  const second = rowsResult([{ name: "country" }], [["PT"], ["PT"], ["IE"]], {
+    sql: "SELECT country FROM t",
+    start: 40,
+  });
+  await connect(page, {
+    statement_at_cursor: () => ({ sql: "SELECT 1", start: 0 }),
+    run_script: () => ({
+      ...first,
+      statements: [...first.statements, ...second.statements],
+    }),
+  });
+  await page.locator(".cm-content").click();
+  await page.keyboard.type("SELECT 1");
+  await page.keyboard.press("Control+Enter");
+  await expect(page.locator("#grid tbody tr")).not.toHaveCount(0);
+
+  await page.click("#res-view-chart");
+  await expect(page.locator("#tabs")).toBeVisible();
+  const tabs = page.locator("#tabs .tab");
+  await expect(tabs).toHaveCount(2);
+
+  // The last result set is the one selected on arrival, as in Results.
+  await expect(page.locator("#chart-pane .chart-title")).toHaveText("Rows by country");
+  await tabs.first().click();
+  await expect(page.locator("#chart-pane .chart-title")).toHaveText("Rows by status");
+  await expect(page.locator("#chart-pane .chart-ring-total")).toHaveText("100");
+});
+
+/**
+ * **Charting asks the server nothing.** Everything here is arithmetic over rows
+ * already in the tab, which is why a result whose connection has gone away
+ * still charts — and why E7's grouped re-run had to be a separate thing.
+ */
+test("switching to the chart runs no query", async ({ page }) => {
+  await chartOf(page, [{ name: "status" }], STATUS);
+  // Counted per command rather than in total: the editor's debounced `lint_sql`
+  // lands whenever it lands and has nothing to do with the view switch.
+  const asked = async () => {
+    const cmds = (await calls(page)).map((c) => c.cmd);
+    return ["run_script", "statement_at_cursor", "tab_status"].map(
+      (want) => `${want}=${cmds.filter((c) => c === want).length}`,
+    );
+  };
+  const before = await asked();
+  await page.click("#res-view-results");
+  await page.click("#res-view-chart");
+  expect(await asked(), "the chart view asked the server for something").toEqual(before);
+});
+

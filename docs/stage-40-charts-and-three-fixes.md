@@ -119,6 +119,26 @@ Settled 2026-12-15, after a plan was drawn and reviewed.
   produced the result in a `GROUP BY` built from the group-by and measure
   controls, runs it, and charts an answer about the whole table.
 
+- **D-5. The donut is the first chart here whose parts are identities, so it
+  is the first one allowed a hue per part.** Settled while building §4.4, by
+  measurement rather than by taste. Every chart before it is one measurement
+  split up or ranked, and `charts.ts` draws those with the app's accent plus
+  two neutrals — *emphasis*, one thing in colour and the rest drained. A donut
+  over a result set's own values is not that: each slice is a value of a text
+  column, and "which of these is which" is the reader's whole job.
+
+  A single-hue ordinal ramp was tried first, and **failed on measurement**: on
+  this app's light chart surface (`--bg-raised`, `#f5f6f8`) one hue gives at
+  most **four** steps that are both distinguishable from each other and clear
+  of the surface — a fifth either closes a gap below ΔL 0.06 or drops under
+  2:1. Dark manages six. Four named slices is not a chart of a status column.
+
+  So the slots are a validated eight-hue categorical palette, in fixed order,
+  checked against *this app's* surfaces rather than a generic white: dark
+  passes every gate, light passes every gate with a contrast warning on four
+  slots that the legend's names and figures relieve. Past eight the form
+  changes to bars; a ninth hue is never generated.
+
 ## 4. The four changes
 
 ### 4.1 The schema panel follows the connection
@@ -250,6 +270,56 @@ way `showGenerated` already does for a `DROP` and for a view's definition, and
 it goes through the same checks as any other statement. A grouped re-run is a
 `SELECT`, so a read-only connection can still do it.
 
+#### Built: the chart, without the source strip
+
+E6 only. The strip is E7 and is still open — which is deliberate, not a
+shortfall of time: **this view asks the server nothing.** Every number in it is
+arithmetic over rows already in the tab, so a result whose connection has since
+gone away still charts, and switching to Chart cannot cost a query. Re-running
+a statement as a `GROUP BY` is a different kind of act and gets its own
+control.
+
+There is no configuration to do first. The column types choose:
+
+| The result holds | Chart | Measure |
+| --- | --- | --- |
+| one text or bool column | donut, or bars past eight groups | rows per value |
+| that, plus a numeric column | ranked bars, largest first | sum of the numeric |
+| a temporal column + numeric | bars in time order, bucketed by day | sum per day |
+| numbers only | none — it says which part is missing | — |
+
+The label column is **the first of its family, left to right**, not the best by
+some score: a result's column order is the author's own, and the first text
+column in a `SELECT` is nearly always what the row is about.
+
+Four things that are not obvious from that table, each of which would be a
+quiet wrong answer:
+
+* **Grouping is on the painted text**, through the grid's own `cellText`. A
+  NULL groups as the four characters the table shows. Grouping on the raw value
+  would put `null` and the string `"NULL"` in one bucket in the chart and two
+  in the grid.
+* **A `DECIMAL` is parsed, not skipped.** The numeric columns that matter most
+  arrive as strings precisely so nothing rounds them in transit; a sum that
+  only added `typeof v === "number"` would silently leave the money out.
+* **A timestamp is bucketed by day.** `created_at` is distinct in nearly every
+  row, and a bar per row says nothing. The day is the only bucket available
+  from the text alone. A result that spans one day keeps its timestamps,
+  because there the detail is the shape.
+* **A truncated result says so, on the chart.** This is the one that would
+  otherwise be a lie: a run carries an auto-LIMIT, so a donut over the first
+  page of a large table looks exactly like a donut over the whole of it.
+
+The view switch gains a fourth button and no count. The other three count what
+they hold; a chart is one picture of rows Results has already counted, and a
+second count would be the same fact twice. The **result-set strip stays up** in
+Chart and still chooses — which table you are charting and which view you are
+in are different questions — and the chart draws the set the grid clamped to
+(`ResultView.activeIndex()`) rather than re-deriving that rule beside it.
+
+Results is also the table view the method requires beside a chart. It is the
+same data, one click away, in the same control.
+
 ## 5. Milestones
 
 - [x] **E1 — A column's width does not depend on the scroll position.**
@@ -261,7 +331,7 @@ it goes through the same checks as any other statement. A grouped re-run is a
       two cases where it does not.
 - [x] **E5 — Clicking the active connection folds the panel**, and the rail
       says which state it is in without a second mark.
-- [ ] **E6 — A result can be charted** as drawn in §4.4, from the rows in hand.
+- [x] **E6 — A result can be charted** as drawn in §4.4, from the rows in hand.
 - [ ] **E7 — A chart can ask the server for its own numbers**, with the
       statement shown first.
 - [ ] **E8 — Confirmed by use** on Windows against a real database.
@@ -284,6 +354,14 @@ neighbour.
 | `grid-widths.spec.ts` | *Fit every column* narrowing the narrow one and widening both wide ones in one gesture, with the table still the sum of its columns |
 | `grid-widths.spec.ts` | a double-click on the grip fitting that column and leaving it unselected |
 | `grid-widths.spec.ts` | a typed 320 applied, surviving a tab switch, and the dialog prefilled with the width the column has now; Escape changing nothing |
+| `chart-view.spec.ts` | one text column drawn as a donut, the shares worked out from the values and the largest slice first |
+| `chart-view.spec.ts` | the ring taking slots 1, 2, 3 in order, resolving to three different colours, and every slice shorter than its own share by the 2px gap |
+| `chart-view.spec.ts` | nine distinct values drawn as bars rather than as a ninth hue, in one tone with no row drained |
+| `chart-view.spec.ts` | a `DECIMAL` sent as a string summed rather than skipped, and a NULL adding nothing without removing its group |
+| `chart-view.spec.ts` | a `DATETIME` bucketed by day, in time order even though the middle day is the biggest; a result inside one day keeping its timestamps |
+| `chart-view.spec.ts` | a result of only numbers saying which part is missing, with the way back to the rows beside it |
+| `chart-view.spec.ts` | a truncated result charted with the sentence that says it is a sample |
+| `chart-view.spec.ts` | the result-set strip up in Chart, picking which set is drawn; and the view asking the server nothing when it is switched to |
 | `disconnect-tabs.spec.ts` | three untitled buffers and no dialog at all; the tabs still there afterwards |
 | `disconnect-tabs.spec.ts` | two unsaved files, one dialog, both named in it; *Save all* writing both; *Cancel* leaving the connection up and the backend never asked |
 | `disconnect-tabs.spec.ts` | deleting a connection listing its untitled buffer, and *Cancel* leaving the connection in the rail with its profile undeleted |
@@ -300,7 +378,12 @@ rendered cells instead of `this.rows` took the fit from 427px to 48px and failed
 three tests on *"the fit used the rows in view instead of the result"*; starting
 `widest` at `0` instead of the header's width failed on *"the header's own name
 was cut off by the fit"*; and `children[idx]` in `setColWidth` — the gutter
-offset again, on a second code path — failed five. In each case the other tests stayed green, which is what says
+offset again, on a second code path — failed five. The Chart view was
+falsified four ways: taking the gap out of a slice failed on the dash sum; a
+ninth slot failed the bars test on its count; dropping the string branch from
+`asNumber` failed the `DECIMAL` sum; and leaving the strip's `onSelect` without
+its redraw left the chart titled *Rows by country* while the first tab was
+selected. In each case the other tests stayed green, which is what says
 the guards are independent rather than one assertion wearing four names.
 
 ## 7. Still open
@@ -314,6 +397,14 @@ it and the current rule is written down. Now that the menu exists the case is
 sharper, and still not acted on: a width someone typed into *Set width…* is the
 clearest statement of intent in the pane, and it is the one thing a re-run of
 the same query throws away.
+
+**`compact` exists twice and the two disagree.** `workload.ts` prints
+`1.2 K` and `1.2 M`; `diagnose.ts` prints `1.2k` and `1.2M`, and rounds. The
+same number is formatted two ways in two panels of one app. The Chart view
+needed neither — it sums an arbitrary numeric column, so it has to keep a
+negative sign and two decimal places — so it has its own `figure`, and the
+duplication is left where it was rather than unified in a stage that is not
+about it.
 
 **The corner cell has no menu.** Right-clicking the select-everything corner
 does nothing, where *Fit every column* would be the obvious thing for it to

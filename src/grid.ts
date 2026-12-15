@@ -211,6 +211,19 @@ export class ResultView {
   }
 
   /**
+   * Which result set is actually on screen, after `show`'s clamp.
+   *
+   * Exposed for the Chart view, which hangs under this view's own result-set
+   * strip and must draw the set the strip has highlighted. Asking here rather
+   * than re-deriving it is the point: `show` clamps a stale index onto a set
+   * that has a tab, and a second copy of that rule is a second chance for the
+   * picture and the strip to disagree about which table they are showing.
+   */
+  activeIndex(): number {
+    return this.active;
+  }
+
+  /**
    * Index the UI should select for a freshly-arrived result.
    *
    * **Only the no-result-set case is decided here.** `show` clamps to a result
