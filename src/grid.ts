@@ -349,6 +349,40 @@ export class ResultView {
   private rows: CellValue[][] = [];
   private bodyEl: HTMLElement | null = null;
   private headEl: HTMLElement | null = null;
+  private tableEl: HTMLTableElement | null = null;
+  private colgroupEl: HTMLElement | null = null;
+
+  /**
+   * Give the table a width of its own, which is what makes
+   * `table-layout: fixed` apply.
+   *
+   * **The declaration was inert for four stages.** `table.rs` has carried
+   * `table-layout: fixed` since the grid was written, but a table whose own
+   * `width` is `auto` falls back to the automatic algorithm, where the
+   * `<colgroup>` is a suggestion and the real widths are computed from the
+   * cells. The grid is virtualised, so those cells are only the rows you can
+   * see — which made a column's width a function of the scroll position.
+   * Measured on a 600-row result whose later rows are wider: `49 · 150 · 150 ·
+   * 150` at the top and `49 · 150 · 436 · 277` at the bottom, with the
+   * `<colgroup>` saying 150px throughout and the table 413px wider at the
+   * bottom than at the top.
+   *
+   * Summing the columns here rather than naming a width in the stylesheet,
+   * because the sum is the only width that is right: anything smaller and the
+   * fixed algorithm shrinks the columns the drag just set, anything larger and
+   * it hands the slack out proportionally, which is the same bug with a
+   * smaller number.
+   */
+  private sizeTable() {
+    const table = this.tableEl;
+    const colgroup = this.colgroupEl;
+    if (!table || !colgroup) return;
+    let total = 0;
+    for (const col of Array.from(colgroup.children)) {
+      total += parseFloat((col as HTMLElement).style.width) || 0;
+    }
+    table.style.width = `${total}px`;
+  }
 
   private buildTable(cols: ColumnMeta[], rows: CellValue[][]) {
     this.cols = cols;
@@ -374,6 +408,9 @@ export class ResultView {
       colgroup.append(cg);
     });
     table.append(colgroup);
+    this.tableEl = table;
+    this.colgroupEl = colgroup;
+    this.sizeTable();
 
     const thead = document.createElement("thead");
     const tr = document.createElement("tr");
@@ -809,13 +846,25 @@ export class ResultView {
   private startResize(e: MouseEvent, colgroup: HTMLElement, idx: number, name: string) {
     e.preventDefault();
     e.stopPropagation();
-    const col = colgroup.children[idx] as HTMLElement;
+    // **`+ 1` for the row-number gutter.** `idx` counts the result's columns;
+    // `colgroup.children` starts with the gutter, so the two have never lined
+    // up and every drag landed on the column to the left of the grip. Measured
+    // before the fix: pulling `name`'s grip 80px right took `id` from 150px to
+    // 230px and never touched `name` — and because the new width was then
+    // recorded under `name`, the next re-render moved a second column too.
+    const col = colgroup.children[idx + 1] as HTMLElement | undefined;
+    if (!col) return;
     const startX = e.clientX;
-    const startW = col.getBoundingClientRect().width;
+    // From the `<col>`'s own style rather than its box: with the fixed layout
+    // the two agree, and reading the style is what keeps a drag that starts
+    // before the first paint from measuring zero.
+    const startW = parseFloat(col.style.width) || col.getBoundingClientRect().width;
     const move = (ev: MouseEvent) => {
       const w = Math.max(48, startW + ev.clientX - startX);
       col.style.width = `${w}px`;
       this.widths.set(name, w);
+      // The table's width is the sum of its columns, so it moves with them.
+      this.sizeTable();
     };
     const up = () => {
       document.removeEventListener("mousemove", move);
