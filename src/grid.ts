@@ -7,12 +7,30 @@
 import type { CellValue, ColumnMeta, ScriptResult, StatementResult } from "./api";
 import { binaryPlaceholder, isBinaryCell } from "./api";
 import { icon } from "./icons";
-import { showValue } from "./dialog";
+import { askNumber, showValue } from "./dialog";
 import { contextMenu } from "./menu";
 
 const ROW_H = 22;
 const OVERSCAN = 12;
 const DEFAULT_COL_W = 150;
+/** The floor a drag and a typed width share, so one cannot go where the other cannot. */
+const MIN_COL_W = 48;
+/**
+ * The ceiling a *fit* may reach. A JSON or TEXT column can hold a kilobyte in
+ * one cell, and fitting to it would hand the result pane to one column and push
+ * every other off the right edge — which is not what anyone means by "fit".
+ * A width typed by hand is allowed past this, because that one was asked for.
+ */
+const MAX_FIT_W = 600;
+/**
+ * Longer than this and a value is not measured in full.
+ *
+ * At any font this pane uses, 300 characters is already wider than `MAX_FIT_W`,
+ * so the clamp decides the answer and the rest of the string cannot change it.
+ * It matters because a fit measures *every* row: without this, one 2 MB JSON
+ * document makes the menu item take seconds.
+ */
+const FIT_SCAN_CHARS = 300;
 
 /**
  * What the view needs to render one script tab's results.
@@ -384,6 +402,159 @@ export class ResultView {
     table.style.width = `${total}px`;
   }
 
+  /**
+   * Set one column's width, in the `<colgroup>` and on the tab.
+   *
+   * Both, always: the `<colgroup>` is what the fixed layout reads now, the tab's
+   * map is what `buildTable` reads on the next render. Writing one and not the
+   * other is the shape the resize bug had — a width that showed up on screen and
+   * then moved somewhere else the moment the table was rebuilt.
+   *
+   * `+ 1` for the row-number gutter, which is `children[0]`.
+   */
+  private setColWidth(idx: number, w: number) {
+    const col = this.colgroupEl?.children[idx + 1] as HTMLElement | undefined;
+    const name = this.cols[idx]?.name;
+    if (!col || name === undefined) return;
+    col.style.width = `${w}px`;
+    this.widths.set(name, w);
+  }
+
+  /** Back to the default, by forgetting the column rather than by storing 150. */
+  private resetColWidth(idx: number) {
+    const col = this.colgroupEl?.children[idx + 1] as HTMLElement | undefined;
+    const name = this.cols[idx]?.name;
+    if (!col || name === undefined) return;
+    col.style.width = `${DEFAULT_COL_W}px`;
+    // Deleted, not set: the default belongs to this file, and a column carrying
+    // the old number by value would keep it the day the default changes.
+    this.widths.delete(name);
+  }
+
+  /**
+   * Reused across fits: `measureText` is cheap, a fresh canvas per call is not,
+   * and a fit on a large result asks for one measurement per row.
+   */
+  private fitCanvas: HTMLCanvasElement | null = null;
+
+  /**
+   * How wide `idx` must be for its widest value to fit.
+   *
+   * **Every value in the result, not the cells on screen.** The grid is
+   * virtualised, so the cells that exist are the ones you happen to be scrolled
+   * to; fitting to those is §2.1 again, one gesture later — the same column
+   * would come out at two widths depending on where you were when you asked.
+   * So the text is measured off-DOM with `measureText`, in the font read back
+   * from the real header and the real cells rather than one named here, and the
+   * grid is not touched until the answer is known.
+   *
+   * The header name is a floor rather than one more candidate. A column fitted
+   * narrower than its own name is unreadable in the one place that says what it
+   * is, which is not a fit anybody asked for.
+   */
+  private fitWidth(idx: number): number | null {
+    const th = this.headEl?.querySelector<HTMLElement>(`th[data-col="${idx}"]`);
+    const name = this.cols[idx]?.name;
+    if (!th || name === undefined) return null;
+    this.fitCanvas ??= document.createElement("canvas");
+    const ctx = this.fitCanvas.getContext("2d");
+    if (!ctx) return null;
+
+    const head = getComputedStyle(th);
+    // What a cell spends on something other than the text: its padding, its
+    // right border, and one pixel of slack — a content box exactly as wide as
+    // the string is where subpixel rounding puts an ellipsis on the very value
+    // the fit was computed from.
+    const chrome =
+      parseFloat(head.paddingLeft) +
+      parseFloat(head.paddingRight) +
+      parseFloat(head.borderRightWidth) +
+      1;
+
+    // Read back rather than written down, so a stylesheet change cannot leave
+    // the fit measuring a font the grid stopped using. The header is bold and
+    // the cells are not, which is why they are measured separately.
+    const font = (cs: CSSStyleDeclaration) =>
+      `${cs.fontStyle} ${cs.fontWeight} ${cs.fontSize} ${cs.fontFamily}`;
+    const cellEl = this.bodyEl?.querySelector<HTMLElement>("td[data-col]");
+    ctx.font = font(head);
+    let widest = ctx.measureText(name).width;
+    ctx.font = cellEl ? font(getComputedStyle(cellEl)) : `normal 400 ${head.fontSize} ${head.fontFamily}`;
+
+    for (const row of this.rows) {
+      const v = row[idx];
+      if (v === undefined) continue;
+      // The *painted* text, via the same function the cells use: a NULL is four
+      // characters on screen and a binary cell is a placeholder, so measuring
+      // the raw value would fit the column to something nobody can see.
+      const text = cellText(v) ?? "NULL";
+      const w = ctx.measureText(
+        text.length > FIT_SCAN_CHARS ? text.slice(0, FIT_SCAN_CHARS) : text,
+      ).width;
+      if (w > widest) widest = w;
+    }
+
+    return Math.min(MAX_FIT_W, Math.max(MIN_COL_W, Math.ceil(widest + chrome)));
+  }
+
+  private fitColumn(idx: number) {
+    const w = this.fitWidth(idx);
+    if (w === null) return;
+    this.setColWidth(idx, w);
+    this.sizeTable();
+  }
+
+  /** Every column, with one `sizeTable()` at the end rather than one per column. */
+  private fitAll() {
+    const fits = this.cols.map((_, i) => this.fitWidth(i));
+    fits.forEach((w, i) => {
+      if (w !== null) this.setColWidth(i, w);
+    });
+    this.sizeTable();
+  }
+
+  private async promptWidth(idx: number) {
+    const name = this.cols[idx]?.name;
+    const col = this.colgroupEl?.children[idx + 1] as HTMLElement | undefined;
+    if (!col || name === undefined) return;
+    const current = parseFloat(col.style.width) || DEFAULT_COL_W;
+    const w = await askNumber(
+      `Width of ${name}`,
+      "In pixels. The column keeps this until the next run, and comes back with it after a tab switch.",
+      // Past `MAX_FIT_W` on purpose: that ceiling is there to stop a *fit* from
+      // handing the pane to one column, and this width was asked for by name.
+      { value: current, min: MIN_COL_W, max: 2000, unit: "px" },
+    );
+    if (w === null) return;
+    this.setColWidth(idx, w);
+    this.sizeTable();
+  }
+
+  /**
+   * Right-click a column header.
+   *
+   * Width only. Everything else a column can do — select it, copy it — already
+   * has a gesture, and the two things this menu exists for are the ones that had
+   * none: a width you cannot reach by dragging accurately, and a way back.
+   */
+  private headerMenu(e: MouseEvent, idx: number) {
+    const c = this.cols[idx];
+    if (!c) return;
+    contextMenu(e, [
+      { label: c.sqlType ? `${c.name} \u00b7 ${c.sqlType}` : c.name, heading: true, run: () => {} },
+      { label: "Fit to the widest value", run: () => this.fitColumn(idx) },
+      { label: "Fit every column", run: () => this.fitAll() },
+      { label: "Set width\u2026", run: () => void this.promptWidth(idx) },
+      {
+        label: "Reset to default",
+        run: () => {
+          this.resetColWidth(idx);
+          this.sizeTable();
+        },
+      },
+    ]);
+  }
+
   private buildTable(cols: ColumnMeta[], rows: CellValue[][]) {
     this.cols = cols;
     this.rows = rows;
@@ -425,15 +596,26 @@ export class ResultView {
     cols.forEach((c, i) => {
       const th = document.createElement("th");
       th.textContent = c.name;
-      th.title = `${c.name} — ${c.sqlType}\nClick to select the column; shift-click for a range, ctrl-click to toggle.`;
+      th.title =
+        `${c.name} — ${c.sqlType}\n` +
+        "Click to select the column; shift-click for a range, ctrl-click to toggle.\n" +
+        "Right-click for widths; double-click the grip to fit this column.";
       th.style.position = "sticky";
       th.dataset.col = String(i);
       th.onclick = (e) => this.clickColumn(e, i);
+      th.oncontextmenu = (e) => this.headerMenu(e, i);
       const handle = el("span", "resize");
       // The resize grip lives inside the header, so without this a drag also
       // selects the column.
       handle.onclick = (e) => e.stopPropagation();
       handle.onmousedown = (e) => this.startResize(e, colgroup, i, c.name);
+      // The spreadsheet gesture. It is on the grip rather than the header
+      // because double-clicking the header is how you select a column twice,
+      // and resizing on that would be a resize nobody asked for.
+      handle.ondblclick = (e) => {
+        e.stopPropagation();
+        this.fitColumn(i);
+      };
       th.append(handle);
       tr.append(th);
     });
@@ -860,7 +1042,7 @@ export class ResultView {
     // before the first paint from measuring zero.
     const startW = parseFloat(col.style.width) || col.getBoundingClientRect().width;
     const move = (ev: MouseEvent) => {
-      const w = Math.max(48, startW + ev.clientX - startX);
+      const w = Math.max(MIN_COL_W, startW + ev.clientX - startX);
       col.style.width = `${w}px`;
       this.widths.set(name, w);
       // The table's width is the sum of its columns, so it moves with them.

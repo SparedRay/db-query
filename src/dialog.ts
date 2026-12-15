@@ -81,6 +81,93 @@ export function choose<T extends string>(
 }
 
 /**
+ * Ask for a number, with one input in the body.
+ *
+ * Built here rather than with `window.prompt` for the reason at the top of this
+ * file, and alongside `choose` rather than inside it because a question with a
+ * value to type is a different question: Escape, the backdrop and an entry that
+ * is not a number all mean cancel, so nothing can come back a silent `0`.
+ */
+export function askNumber(
+  title: string,
+  message: string,
+  opts: { value: number; min: number; max: number; unit?: string },
+): Promise<number | null> {
+  return new Promise((resolve) => {
+    const dlg = document.createElement("dialog");
+    dlg.className = "ask";
+
+    const h = document.createElement("h2");
+    h.textContent = title;
+
+    const p = document.createElement("p");
+    p.textContent = message;
+
+    const field = document.createElement("div");
+    field.className = "ask-field";
+    const input = document.createElement("input");
+    input.type = "number";
+    input.min = String(opts.min);
+    input.max = String(opts.max);
+    input.value = String(Math.round(opts.value));
+    field.append(input);
+    if (opts.unit) {
+      const unit = document.createElement("span");
+      unit.className = "ask-unit";
+      unit.textContent = opts.unit;
+      field.append(unit);
+    }
+
+    const menu = document.createElement("menu");
+
+    let settled = false;
+    const done = (value: number | null) => {
+      if (settled) return;
+      settled = true;
+      dlg.close();
+      dlg.remove();
+      resolve(value);
+    };
+    // Clamped rather than refused: someone who types 4000 wants the column as
+    // wide as it can go, and an error to read instead is a worse answer.
+    const accept = () => {
+      const n = Number(input.value);
+      done(Number.isFinite(n) ? Math.min(opts.max, Math.max(opts.min, Math.round(n))) : null);
+    };
+
+    const ok = document.createElement("button");
+    ok.type = "button";
+    ok.className = "primary";
+    ok.textContent = "Set";
+    ok.onclick = accept;
+    const cancel = document.createElement("button");
+    cancel.type = "button";
+    cancel.textContent = "Cancel";
+    cancel.onclick = () => done(null);
+    menu.append(ok, cancel);
+
+    // Enter in the field is the same as pressing Set: a one-field dialog that
+    // ignores Enter is a dialog people press Enter at twice and then click.
+    input.onkeydown = (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        accept();
+      }
+    };
+
+    dlg.append(h, p, field, menu);
+    dlg.addEventListener("cancel", (e) => {
+      e.preventDefault();
+      done(null);
+    });
+    document.body.append(dlg);
+    dlg.showModal();
+    input.focus();
+    input.select();
+  });
+}
+
+/**
  * Show one cell's whole value.
  *
  * The grid ellipsises every cell, so a JSON document or a paragraph of text is

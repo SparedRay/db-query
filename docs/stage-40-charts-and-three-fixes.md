@@ -103,6 +103,9 @@ Settled 2026-12-15, after a plan was drawn and reviewed.
   fit a column to wherever the grid happened to be scrolled — §2.1 is what that
   costs. The fit runs every value in the result through a canvas `measureText`
   in the grid's own font and takes the widest. No DOM, no dependence on scroll.
+  Built with three limits the plan did not name — a floor at the header's own
+  name, a ceiling on a fit but not on a typed width, and values measured to 300
+  characters. The table in §4.2 says why each one.
 - **D-3. Untitled buffers stop earning a prompt on disconnect.** One dialog,
   listing the file-backed tabs with unsaved edits, whatever the count.
   Rejected: an animation between the per-tab dialogs. It is craft spent making
@@ -156,6 +159,38 @@ while a drag lands on the wrong column.
 * A context menu on a column header: **Fit to the widest value**, **Fit every
   column**, **Set width…**, **Reset to default**. Double-clicking the grip
   does the first, the way a spreadsheet does.
+
+#### The fit, built
+
+Width only. Selecting a column and copying one already have gestures; the two
+things with none were a width a drag cannot hit accurately and a way back from
+one. Every item goes through `setColWidth`, which writes the `<colgroup>` *and*
+the tab's map — writing one and not the other is the shape E2's defect had, a
+width that appears on screen and then moves on the next render. *Reset* deletes
+the entry rather than storing 150, so the day the default changes the column
+follows it.
+
+Three numbers the plan did not name, each with a reason use would have found:
+
+| | | |
+| --- | --- | --- |
+| **The header name is a floor** | not one more candidate | `id` holding three digits fits in ~45px, and a column fitted narrower than its own name is unreadable in the one place that says what it is. Measured bold, because the header is. |
+| **A fit stops at 600px** | a typed width does not | one 2 KB JSON cell would otherwise hand the whole pane to one column. The clamp is on the *fit* only: a width asked for by name was asked for. |
+| **Values are measured to 300 characters** | then truncated | at any font this pane uses that is already past the clamp, so the rest of the string cannot change the answer — and without it one large document makes a menu item take seconds, since the fit measures every row. |
+
+The font is read back from the real `<th>` and the real `<td>` with
+`getComputedStyle` rather than named in `grid.ts`, so a stylesheet change cannot
+leave the fit measuring a font the grid stopped using. The padding and border
+come from the same read, which is why no cell metric is written down twice.
+Cells are measured through `cellText`, the function that paints them: a NULL is
+four characters on screen and a binary cell is a placeholder, so measuring raw
+values would fit the column to something nobody can see.
+
+`askNumber` is new in `dialog.ts` — a `<dialog>` with one field, for the same
+reason `choose` exists at all (Tauri routes `window.prompt` through a plugin
+that needs its own permission, and without it the call rejects and the caller
+silently does nothing). An entry that is not a number is a cancel, never a
+silent `0`; one outside the range is clamped rather than refused.
 
 ### 4.3 Disconnect
 
@@ -220,7 +255,7 @@ it goes through the same checks as any other statement. A grouped re-run is a
 - [x] **E1 — A column's width does not depend on the scroll position.**
 - [x] **E2 — A drag resizes the column it was started on**, and the width that
       is recorded is that column's.
-- [ ] **E3 — A header menu**, with a fit that measures values rather than cells.
+- [x] **E3 — A header menu**, with a fit that measures values rather than cells.
 - [x] **E4 — Disconnecting asks at most once**, and never about an untitled
       buffer whose text outlives the drop — see the correction in §4.3 for the
       two cases where it does not.
@@ -243,6 +278,12 @@ neighbour.
 | `grid-widths.spec.ts` | the headers and the table measured at the top of a 600-row result and at the bottom, and found equal — the fixture's later rows are much wider than its first fifty, so an automatic layout gives two different answers |
 | `grid-widths.spec.ts` | a drag landing on the column whose grip was pulled, and on neither neighbour; the table growing by exactly what that column grew |
 | `grid-widths.spec.ts` | the dragged width surviving a tab switch, which is the round trip through the tab's own `colWidths` |
+| `grid-widths.spec.ts` | the menu's four items, in order, headed by the column's name and type |
+| `grid-widths.spec.ts` | a fit taken at the top of the 600-row fixture, where every rendered cell holds one character, coming out wide enough for a 57-character value 550 rows away — and equal to the fit taken from the bottom |
+| `grid-widths.spec.ts` | a three-digit column fitted without cutting off its own name, asserted as `scrollWidth <= clientWidth` on the header rather than as a number |
+| `grid-widths.spec.ts` | *Fit every column* narrowing the narrow one and widening both wide ones in one gesture, with the table still the sum of its columns |
+| `grid-widths.spec.ts` | a double-click on the grip fitting that column and leaving it unselected |
+| `grid-widths.spec.ts` | a typed 320 applied, surviving a tab switch, and the dialog prefilled with the width the column has now; Escape changing nothing |
 | `disconnect-tabs.spec.ts` | three untitled buffers and no dialog at all; the tabs still there afterwards |
 | `disconnect-tabs.spec.ts` | two unsaved files, one dialog, both named in it; *Save all* writing both; *Cancel* leaving the connection up and the backend never asked |
 | `disconnect-tabs.spec.ts` | deleting a connection listing its untitled buffer, and *Cancel* leaving the connection in the rail with its profile undeleted |
@@ -254,7 +295,12 @@ the left of the grip was resized instead"*; removing the `sizeTable()` call
 failed the scroll test on *"the headers changed width when the result was
 scrolled"*; dropping the `keepsTabs` filter failed on *"an untitled buffer was
 prompted about"*; and letting `remove` ignore what `disconnect` answered failed
-the delete test. In each case the other tests stayed green, which is what says
+the delete test. The header menu was falsified the same way: measuring the
+rendered cells instead of `this.rows` took the fit from 427px to 48px and failed
+three tests on *"the fit used the rows in view instead of the result"*; starting
+`widest` at `0` instead of the header's width failed on *"the header's own name
+was cut off by the fit"*; and `children[idx]` in `setColWidth` — the gutter
+offset again, on a second code path — failed five. In each case the other tests stayed green, which is what says
 the guards are independent rather than one assertion wearing four names.
 
 ## 7. Still open
@@ -264,6 +310,15 @@ every execution because the next result may not have the same columns. Worth
 revisiting once the header menu exists — a width somebody typed is a stronger
 statement than one a default produced, and losing it on every run of the same
 query may be the wrong trade. Not changed here, because nothing has asked for
-it and the current rule is written down.
+it and the current rule is written down. Now that the menu exists the case is
+sharper, and still not acted on: a width someone typed into *Set width…* is the
+clearest statement of intent in the pane, and it is the one thing a re-run of
+the same query throws away.
+
+**The corner cell has no menu.** Right-clicking the select-everything corner
+does nothing, where *Fit every column* would be the obvious thing for it to
+offer. Left out deliberately: the plan put the menu on a column header, and the
+corner wants a *Reset every column* beside it to be worth having, which is a
+decision rather than a line.
 
 The four questions this stage opened with are answered in §3.

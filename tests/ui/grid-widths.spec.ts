@@ -144,3 +144,160 @@ test("a dragged width is remembered for the column that was dragged", async ({ p
 
   expect(await widths(page), "the widths moved when the tab came back").toEqual(dragged);
 });
+
+/**
+ * Stage 40 §4.2, the addition: the header's width menu.
+ *
+ * The fit is the part worth guarding. It is the one place where "what the grid
+ * shows" and "what the result holds" come apart — the grid is virtualised, so a
+ * fit measured from the DOM would answer differently depending on where you had
+ * scrolled to, which is the defect the two tests above exist for wearing a
+ * different hat.
+ */
+
+/** Open the width menu on a data column. Header 0 is the corner. */
+async function headerMenu(page: Page, header: number) {
+  await page.locator("#grid table.rs thead th").nth(header).click({ button: "right" });
+  await expect(page.locator(".ctx-menu")).toBeVisible();
+}
+
+test("a column header's menu offers the widths and names the column", async ({ page }) => {
+  await runQuery(page);
+  await headerMenu(page, 2);
+
+  // The heading says which column this is about, and its type, because a menu
+  // that opened over a grid of look-alike headers otherwise cannot say.
+  await expect(page.locator(".ctx-menu .ctx-heading")).toHaveText("name \u00b7 VARCHAR");
+  await expect(page.locator(".ctx-menu button")).toHaveText([
+    "Fit to the widest value",
+    "Fit every column",
+    "Set width…",
+    "Reset to default",
+  ]);
+});
+
+/**
+ * **A fit is an answer about the result, not about the viewport.**
+ *
+ * `name` holds `a` for the first fifty rows and a 57-character value for the
+ * other 550. Fitted from the top of the result — where every rendered cell holds
+ * one character — the column must still come out wide enough for the long value,
+ * and it must come out the same width when fitted from the bottom.
+ */
+test("fit measures every value in the result, not the rows on screen", async ({ page }) => {
+  await runQuery(page);
+
+  await headerMenu(page, 2);
+  await page.locator(".ctx-menu button", { hasText: "Fit to the widest value" }).click();
+  const fromTop = (await widths(page)).headers[2];
+
+  // Wide enough for the 57-character value that is nowhere near the screen,
+  // rather than the ~25px that fitting the visible `a` cells would give.
+  expect(fromTop, "the fit used the rows in view instead of the result").toBeGreaterThan(300);
+  expect(fromTop, "the fit was not clamped").toBeLessThanOrEqual(600);
+
+  // Back to the default, then the same gesture from the far end of the result.
+  await headerMenu(page, 2);
+  await page.locator(".ctx-menu button", { hasText: "Reset to default" }).click();
+  expect((await widths(page)).headers[2]).toBe(150);
+
+  await page.locator("#grid").evaluate((g) => (g.scrollTop = 9000));
+  await headerMenu(page, 2);
+  await page.locator(".ctx-menu button", { hasText: "Fit to the widest value" }).click();
+  expect((await widths(page)).headers[2], "the fit depended on the scroll position").toBe(fromTop);
+
+  // And the column it fitted is the only one that moved — the `+ 1` gutter
+  // offset again, on a second code path.
+  const after = await widths(page);
+  expect(after.headers[1]).toBe(150);
+  expect(after.headers[3]).toBe(150);
+});
+
+/**
+ * A fit is never narrower than the column's own name.
+ *
+ * `id` holds nothing longer than three digits, so a fit to the values alone
+ * would be ~45px: under the floor, and under the width of the header that says
+ * what the column is.
+ */
+test("fit does not cut off the column's own name", async ({ page }) => {
+  await connect(page, {
+    statement_at_cursor: () => ({ sql: "SELECT 1", start: 0 }),
+    run_script: () =>
+      rowsResult([{ name: "a_rather_long_column_name", sqlType: "INT" }], [["1"], ["2"]]),
+  });
+  await page.locator(".cm-content").click();
+  await page.keyboard.type("SELECT 1");
+  await page.keyboard.press("Control+Enter");
+  await expect(page.locator("#grid tbody tr")).not.toHaveCount(0);
+
+  const th = page.locator("#grid table.rs thead th").nth(1);
+  await headerMenu(page, 1);
+  await page.locator(".ctx-menu button", { hasText: "Fit to the widest value" }).click();
+
+  // The header's text is not ellipsised: its content box holds the whole name.
+  const fits = await th.evaluate(
+    (e) => e.scrollWidth <= e.clientWidth,
+  );
+  expect(fits, "the header's own name was cut off by the fit").toBe(true);
+});
+
+test("fit every column fits all of them at once", async ({ page }) => {
+  await runQuery(page);
+  await headerMenu(page, 1);
+  await page.locator(".ctx-menu button", { hasText: "Fit every column" }).click();
+
+  const w = await widths(page);
+  // `id` holds at most three digits, so it shrinks; `name` and `note` both hold
+  // values far wider than the default, so they grow.
+  expect(w.headers[1], "the narrow column was not fitted").toBeLessThan(150);
+  expect(w.headers[2], "the wide column was not fitted").toBeGreaterThan(300);
+  expect(w.headers[3], "the third column was not fitted").toBeGreaterThan(200);
+  // The table is still the sum of its columns.
+  expect(w.table).toBe(w.headers.reduce((a, b) => a + b, 0));
+});
+
+test("double-clicking the grip fits the column it belongs to", async ({ page }) => {
+  await runQuery(page);
+  const grip = page.locator("#grid table.rs thead th").nth(2).locator(".resize");
+  const box = (await grip.boundingBox())!;
+  await page.mouse.dblclick(box.x + 2, box.y + box.height / 2);
+
+  await expect.poll(async () => (await widths(page)).headers[2]).toBeGreaterThan(300);
+  // The double-click must not also leave the column selected, which is what the
+  // header's own click handler would have done.
+  await expect(page.locator("#grid table.rs thead th.sel")).toHaveCount(0);
+});
+
+test("a typed width is applied and survives a tab switch", async ({ page }) => {
+  await runQuery(page);
+  await headerMenu(page, 2);
+  await page.locator(".ctx-menu button", { hasText: "Set width…" }).click();
+
+  const input = page.locator("dialog.ask .ask-field input");
+  await expect(input).toBeFocused();
+  // Prefilled with what the column is now, so the dialog is an adjustment
+  // rather than a guess.
+  await expect(input).toHaveValue("150");
+  await input.fill("320");
+  await page.keyboard.press("Enter");
+  await expect(page.locator("dialog.ask")).toHaveCount(0);
+  expect((await widths(page)).headers[2]).toBe(320);
+
+  await page.keyboard.press("Control+t");
+  await expect(page.locator("#script-tabs .stab")).toHaveCount(2);
+  await page.locator("#script-tabs .stab").first().click();
+  await expect(page.locator("#grid tbody tr")).not.toHaveCount(0);
+  expect((await widths(page)).headers[2], "the typed width was forgotten").toBe(320);
+});
+
+test("cancelling the width dialog changes nothing", async ({ page }) => {
+  await runQuery(page);
+  const before = await widths(page);
+  await headerMenu(page, 2);
+  await page.locator(".ctx-menu button", { hasText: "Set width…" }).click();
+  await page.locator("dialog.ask .ask-field input").fill("400");
+  await page.keyboard.press("Escape");
+  await expect(page.locator("dialog.ask")).toHaveCount(0);
+  expect(await widths(page)).toEqual(before);
+});
