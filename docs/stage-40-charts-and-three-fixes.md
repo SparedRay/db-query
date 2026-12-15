@@ -147,11 +147,37 @@ while a drag lands on the wrong column.
 
 ### 4.3 Disconnect
 
-`canDrop` stops looping and asks `files.confirmDrop(tabs)` once: the
-file-backed dirty tabs listed by name, with *Save all*, *Disconnect anyway*
-and *Cancel*. Untitled buffers are not listed and not counted. The dialog says
-that the tabs stay open, because §2.3 is the thing people are actually unsure
-about.
+`canDrop` stops looping and asks `files.confirmDrop(open, keepsTabs)` once:
+the dirty tabs listed by name, with *Save all*, *Cancel* and *Disconnect
+anyway*. The dialog says that the tabs stay open, because §2.3 is the thing
+people are actually unsure about.
+
+#### A correction to D-3, found while building it
+
+"Untitled buffers stop earning a prompt" is right for the case that was
+reported and wrong as a blanket rule, because **the tabs do not always
+survive**. Three paths reach `canDrop`, and they are not the same question:
+
+| Dropping | What happens to the tabs | What is asked about |
+| --- | --- | --- |
+| A saved connection, disconnecting | kept on screen, kept in the session file | files only |
+| An ad-hoc connection, disconnecting | `onRemoved` discards them, `session.forget` drops the workspace | **everything dirty** |
+| Any connection, being deleted | the same | **everything dirty** |
+
+An ad-hoc connection is one-off by definition and its workspace is forgotten
+with it, so an untitled buffer in one of its tabs is the only copy in
+existence. Staying quiet there would have turned D-3 into a way to lose work.
+`disconnect` therefore takes a `removing` flag and `canDrop` takes `keepsTabs`,
+which is `entry.saved && !removing`.
+
+#### And a defect on the delete path
+
+`remove` called `disconnect` and **ignored its answer**. So cancelling the
+unsaved-work prompt stopped the disconnect and the deletion went ahead
+anyway — removing the profile, discarding the tabs and calling
+`session.forget`. Cancel did not mean cancel on the one path where the work is
+actually destroyed. `disconnect` now returns whether it happened, and `remove`
+stops when it did not. Pinned by a test.
 
 ### 4.4 Charts from a result
 
@@ -183,8 +209,9 @@ it goes through the same checks as any other statement. A grouped re-run is a
 - [x] **E2 — A drag resizes the column it was started on**, and the width that
       is recorded is that column's.
 - [ ] **E3 — A header menu**, with a fit that measures values rather than cells.
-- [ ] **E4 — Disconnecting asks at most once**, and never about an untitled
-      buffer.
+- [x] **E4 — Disconnecting asks at most once**, and never about an untitled
+      buffer whose text outlives the drop — see the correction in §4.3 for the
+      two cases where it does not.
 - [ ] **E5 — Clicking the active connection folds the panel**, and the rail
       says which state it is in without a second mark.
 - [ ] **E6 — A result can be charted** as drawn in §4.4, from the rows in hand.
@@ -204,13 +231,18 @@ neighbour.
 | `grid-widths.spec.ts` | the headers and the table measured at the top of a 600-row result and at the bottom, and found equal — the fixture's later rows are much wider than its first fifty, so an automatic layout gives two different answers |
 | `grid-widths.spec.ts` | a drag landing on the column whose grip was pulled, and on neither neighbour; the table growing by exactly what that column grew |
 | `grid-widths.spec.ts` | the dragged width surviving a tab switch, which is the round trip through the tab's own `colWidths` |
+| `disconnect-tabs.spec.ts` | three untitled buffers and no dialog at all; the tabs still there afterwards |
+| `disconnect-tabs.spec.ts` | two unsaved files, one dialog, both named in it; *Save all* writing both; *Cancel* leaving the connection up and the backend never asked |
+| `disconnect-tabs.spec.ts` | deleting a connection listing its untitled buffer, and *Cancel* leaving the connection in the rail with its profile undeleted |
 
-Both fixes were falsified by copying `grid.ts` aside and putting the defect
-back — never `git checkout`. `children[idx]` failed the drag test on *"the
-column to the left of the grip was resized instead"*; removing the `sizeTable()`
-call failed the scroll test on *"the headers changed width when the result was
-scrolled"*. Neither falsification broke the other test, which is what says the
-two guards are independent.
+Every fix was falsified by copying the file aside and putting the defect back
+— never `git checkout`. `children[idx]` failed the drag test on *"the column to
+the left of the grip was resized instead"*; removing the `sizeTable()` call
+failed the scroll test on *"the headers changed width when the result was
+scrolled"*; dropping the `keepsTabs` filter failed on *"an untitled buffer was
+prompted about"*; and letting `remove` ignore what `disconnect` answered failed
+the delete test. In each case the other tests stayed green, which is what says
+the guards are independent rather than one assertion wearing four names.
 
 ## 7. Still open
 

@@ -32,6 +32,8 @@ export interface FileUx {
   save: (tab: ScriptTab) => Promise<boolean>;
   saveAs: (tab: ScriptTab) => Promise<boolean>;
   confirmClose: (tab: ScriptTab) => Promise<boolean>;
+  /** Dropping a connection: one dialog for all of its tabs. */
+  confirmDrop: (open: ScriptTab[], keepsTabs: boolean) => Promise<boolean>;
   confirmQuit: () => Promise<boolean>;
 }
 
@@ -233,6 +235,75 @@ export function createFileUx(deps: FileUxDeps): FileUx {
   }
 
   /**
+   * Dropping a connection asks **once**, about what the drop actually risks.
+   *
+   * Until Stage 40 this was `confirmClose` in a loop, one modal per tab, each
+   * naming only its own tab. Measured: three untitled tabs produced three
+   * dialogs, and the tab strip held four items before and four after. The
+   * prompt was asking what to do with work that survived either answer, three
+   * times, with only a name changing between them — which `confirmQuit` below
+   * already calls "how people learn to click through prompts".
+   *
+   * **`keepsTabs` is the whole of the judgement.** Disconnecting a *saved*
+   * connection leaves its tabs on screen: `onDisconnected` clears each result
+   * and nothing else, and the session file has held the text since Stage 7. So
+   * an untitled buffer is in no danger and earns no prompt, exactly as it
+   * earns none when quitting.
+   *
+   * An **ad-hoc** connection, and any connection being deleted, is the other
+   * case: `onRemoved` discards the tabs and `session.forget` drops the stored
+   * workspace, so an untitled buffer is the only copy there is. Those are
+   * listed too. Getting this backwards would have turned "stop prompting about
+   * untitled buffers" into a way to lose one.
+   */
+  async function confirmDrop(open: ScriptTab[], keepsTabs: boolean): Promise<boolean> {
+    const dirty = open.filter((t) => tabs.isDirty(t));
+    const atRisk = keepsTabs ? dirty.filter((t) => t.filePath !== null) : dirty;
+    if (atRisk.length === 0) return true;
+
+    // A document rather than a sentence, because the list is the point: the
+    // per-tab loop's one virtue was that it named every tab, and a single
+    // dialog has to keep that.
+    const body = document.createElement("div");
+    const lead = document.createElement("p");
+    const n = atRisk.length;
+    lead.textContent = keepsTabs
+      ? `${n} open file${n === 1 ? " has" : "s have"} unsaved changes. ` +
+        "Disconnecting keeps every tab open — this is only about what is written to disk."
+      : `${n} tab${n === 1 ? " has" : "s have"} unsaved changes, and ` +
+        `${n === 1 ? "it closes" : "they close"} with this connection.`;
+    const list = document.createElement("ul");
+    for (const t of atRisk) {
+      const li = document.createElement("li");
+      // textContent: a title is a file name off the disk.
+      li.textContent = t.title;
+      list.append(li);
+    }
+    body.append(lead, list);
+
+    const pick = await choose("Unsaved changes", body, [
+      { value: "save", label: n === 1 ? "Save" : "Save all", primary: true },
+      { value: "cancel", label: "Cancel" },
+      {
+        value: "discard",
+        label: keepsTabs ? "Disconnect anyway" : "Discard",
+        danger: true,
+      },
+    ]);
+
+    if (pick === "save") {
+      // One failure stops the drop. `save` falls back to Save As for an
+      // untitled buffer, so a cancelled file dialog lands here too — and a
+      // connection that went down anyway would take the work with it.
+      for (const t of atRisk) {
+        if (!(await save(t))) return false;
+      }
+      return true;
+    }
+    return pick === "discard";
+  }
+
+  /**
    * Quitting asks about **files**, not buffers.
    *
    * Tabs are remembered across restarts now, so an untitled buffer is not at
@@ -258,5 +329,5 @@ export function createFileUx(deps: FileUxDeps): FileUx {
     return pick === "discard";
   }
 
-  return { openViaDialog, openPaths, save, saveAs, confirmClose, confirmQuit };
+  return { openViaDialog, openPaths, save, saveAs, confirmClose, confirmDrop, confirmQuit };
 }

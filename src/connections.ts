@@ -58,8 +58,15 @@ export interface ConnectionHooks {
    * creates an empty tab for a workspace it finds empty, and would race it.
    */
   onConnected: (entry: ConnectionEntry, info: ConnInfo) => void | Promise<void>;
-  /** About to disconnect or delete — return false to abort (unsaved tabs). */
-  canDrop?: (entry: ConnectionEntry) => Promise<boolean>;
+  /**
+   * About to disconnect or delete — return false to abort (unsaved tabs).
+   *
+   * `keepsTabs` says whether this connection's tabs outlive the drop, which is
+   * what decides how much the prompt has to ask about. A saved connection's
+   * tabs stay on screen and in the session file; an ad-hoc one's, and those of
+   * any connection being deleted, are discarded with it.
+   */
+  canDrop?: (entry: ConnectionEntry, keepsTabs: boolean) => Promise<boolean>;
   onDisconnected: (entry: ConnectionEntry) => void;
   onRemoved: (entry: ConnectionEntry) => void;
   /**
@@ -340,11 +347,19 @@ export class ConnectionManager {
     return { ok: false };
   }
 
-  async disconnect(entry: ConnectionEntry) {
+  /**
+   * Close a connection. Answers whether it actually happened.
+   *
+   * **`removing` is not cosmetic.** A saved connection keeps its tabs through
+   * a disconnect and loses them to a delete, and the unsaved prompt has to
+   * know which of those it is standing in front of — see `canDrop`.
+   */
+  async disconnect(entry: ConnectionEntry, opts: { removing?: boolean } = {}): Promise<boolean> {
+    const keepsTabs = entry.saved && !opts.removing;
     // The confirmation comes first and is deliberately **outside** the busy
     // state: a dialog waiting on a person is not work in flight, and marking
     // it as such would spin the rail for as long as they take to read it.
-    if (this.hooks.canDrop && !(await this.hooks.canDrop(entry))) return;
+    if (this.hooks.canDrop && !(await this.hooks.canDrop(entry, keepsTabs))) return false;
     await this.inFlight(entry, async () => {
       try {
         await api.disconnect(entry.profile.id);
@@ -370,13 +385,20 @@ export class ConnectionManager {
       }
     }
     this.render();
+    return true;
   }
 
   async remove(entry: ConnectionEntry) {
     // `disconnect` carries its own busy state, so this does not nest one
     // around it — the forget below is local work and the keychain delete is
     // the only slow part, which `inFlight` covers.
-    if (entry.connected) await this.disconnect(entry);
+    //
+    // **And its answer is obeyed.** This used to ignore it, so cancelling the
+    // unsaved-work prompt stopped the disconnect and the delete went ahead
+    // regardless — taking the tabs, the stored workspace and the unsaved work
+    // with it. Cancel has to mean cancel on the path where the work is
+    // actually destroyed.
+    if (entry.connected && !(await this.disconnect(entry, { removing: true }))) return;
     if (entry.saved) {
       try {
         // The stored password goes with it — an orphaned secret outlives the

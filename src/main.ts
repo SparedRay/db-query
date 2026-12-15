@@ -3607,14 +3607,11 @@ conns = new ConnectionManager($("rail"), {
     syncBusy();
     session.schedule();
   },
-  canDrop: async (entry) => {
-    // Closing a connection closes its tabs, so the Stage 1 unsaved-changes
-    // prompt has to apply to each of them.
-    for (const t of tabs.forConnection(entry.profile.id)) {
-      if (!(await files.confirmClose(t))) return false;
-    }
-    return true;
-  },
+  // One dialog for the whole connection, rather than the Stage 1 prompt once
+  // per tab. `keepsTabs` decides what it is allowed to stay quiet about; see
+  // `confirmDrop`.
+  canDrop: (entry, keepsTabs) =>
+    files.confirmDrop(tabs.forConnection(entry.profile.id), keepsTabs),
   onDisconnected: (entry) => {
     trees.delete(entry.profile.id);
     // Discard the results before repainting, not after: `setMessage` is
