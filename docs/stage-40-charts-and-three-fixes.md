@@ -139,6 +139,26 @@ Settled 2026-12-15, after a plan was drawn and reviewed.
   slots that the legend's names and figures relieve. Past eight the form
   changes to bars; a ninth hue is never generated.
 
+- **D-6. The grouped re-run wraps the statement; the engine says whether it
+  may.** Settled 2026-12-15 while building E7, after checking both engines.
+  Wrapping (`SELECT col, COUNT(*) FROM (<their SQL>) t GROUP BY col`) works for
+  any statement they could have written — a join, a CTE, a union — without this
+  app parsing or rewriting a line of it, which is the Stage 9 rule about not
+  recording our SQL as theirs.
+
+  Elasticsearch cannot answer it. Its own SQL limitations page (checked
+  2026-12-15) supports a sub-select only where it flattens into a single
+  `SELECT`, and names an enclosing query more complex than
+  `SELECT X FROM (SELECT ...) WHERE [simple_condition]` as unsupported — which
+  an outer `GROUP BY` is by definition. So a new capability, `derived_tables`,
+  and the control is **absent there rather than present and refused**: Stage
+  11's D1, "refuse what the engine cannot do, before sending it — from
+  capabilities, never from the engine's name".
+
+  Rejected: composing the grouped query from the original's `FROM` tail, which
+  would work on both engines. It parses SQL to do it, and it breaks on exactly
+  the statements the wrap handles for free.
+
 ## 4. The four changes
 
 ### 4.1 The schema panel follows the connection
@@ -270,14 +290,12 @@ way `showGenerated` already does for a `DROP` and for a view's definition, and
 it goes through the same checks as any other statement. A grouped re-run is a
 `SELECT`, so a read-only connection can still do it.
 
-#### Built: the chart, without the source strip
+#### Built: the chart
 
-E6 only. The strip is E7 and is still open — which is deliberate, not a
-shortfall of time: **this view asks the server nothing.** Every number in it is
+**Switching to Chart asks the server nothing.** Every number in the picture is
 arithmetic over rows already in the tab, so a result whose connection has since
-gone away still charts, and switching to Chart cannot cost a query. Re-running
-a statement as a `GROUP BY` is a different kind of act and gets its own
-control.
+gone away still charts. Re-running a statement as a `GROUP BY` is a different
+kind of act and has its own control, below.
 
 There is no configuration to do first. The column types choose:
 
@@ -320,6 +338,70 @@ in are different questions — and the chart draws the set the grid clamped to
 Results is also the table view the method requires beside a chart. It is the
 same data, one click away, in the same control.
 
+#### Built: the source strip
+
+Three controls, and only one of them costs anything.
+
+**Group by** and **Measure** describe the chart, not where its numbers come
+from, so they redraw the rows in hand at once and ask nothing. Measure is one
+control rather than two — *Count of rows*, then *Sum of* and *Average* per
+numeric column — because "Sum of" with no column chosen is not a measure, and a
+disabled second select beside it is one more thing to explain.
+
+`ChartState.measure` starts at **null, not `"count"`**. A result of a name and a
+number charts the sum of the number with nobody asking (§4.4), and a state that
+began at `"count"` would have quietly overruled that rule the day the strip was
+added. Null means "the column types decide", and the selects show what the
+chart is *actually* doing — read back from the plan, so a control never
+disagrees with the picture under it.
+
+A measure also decides the form, and one of them decides it absolutely: a count
+divides a whole into parts and a sum of a column does too, but **an average does
+not**. Averages do not add up to anything, so an average is never drawn as a
+ring.
+
+**Source** is the one that asks. Where the engine can answer it, *These rows* /
+*Ask the server*; where it cannot, a sentence in place of the control. The
+sentence does not name the engine — the gate is a capability, and "Elasticsearch
+cannot" would be a claim that goes stale the day a third engine arrives.
+
+What is sent:
+
+```sql
+SELECT `status`, COUNT(*)
+FROM (
+<the statement that produced this result>
+) AS `chart_source`
+GROUP BY 1
+ORDER BY 2 DESC
+LIMIT 51
+```
+
+Five things in that, each deliberate:
+
+* **`sql`, not `effectiveSql`.** The statement that *ran* carries the run's
+  auto-LIMIT. Wrapping that would group the same truncated page this feature
+  exists to escape — the proportions of a sample, computed more expensively.
+* **It is shown before it runs**, in full and scrollable, with *Run*, *Open in
+  a tab* and *Cancel*. This is the only place in the app where SQL nobody typed
+  goes to a server.
+* **The auto-LIMIT is off** for it. The statement carries its own `LIMIT`, and
+  rewriting one the user has just approved would send something other than what
+  they saw.
+* **`LIMIT 51` for a cap of 50**, so "there were more groups" can be told from
+  "there were exactly fifty" without a second query. Nothing else can say it:
+  this statement's `LIMIT` is its own, so the run's `truncated` flag stays
+  false.
+* **The answer is kept beside the result, never in it** — `tab.chart.grouped`,
+  cleared by `emptyResultState` with the column widths. Stage 35 keeps a
+  diagnosis the same way, and for the same reason: this is the view's question,
+  not the user's run, and putting it in `tab.result` would swap the grid out
+  from under somebody who only wanted to look at a picture.
+
+A temporal grouping becomes `DATE(col)` and orders by the day descending,
+because the window worth having over time is the most recent one rather than
+the biggest.
+
 ## 5. Milestones
 
 - [x] **E1 — A column's width does not depend on the scroll position.**
@@ -332,7 +414,7 @@ same data, one click away, in the same control.
 - [x] **E5 — Clicking the active connection folds the panel**, and the rail
       says which state it is in without a second mark.
 - [x] **E6 — A result can be charted** as drawn in §4.4, from the rows in hand.
-- [ ] **E7 — A chart can ask the server for its own numbers**, with the
+- [x] **E7 — A chart can ask the server for its own numbers**, with the
       statement shown first.
 - [ ] **E8 — Confirmed by use** on Windows against a real database.
 
@@ -362,6 +444,11 @@ neighbour.
 | `chart-view.spec.ts` | a result of only numbers saying which part is missing, with the way back to the rows beside it |
 | `chart-view.spec.ts` | a truncated result charted with the sentence that says it is a sample |
 | `chart-view.spec.ts` | the result-set strip up in Chart, picking which set is drawn; and the view asking the server nothing when it is switched to |
+| `chart-view.spec.ts` | the same three charts on **Elasticsearch's own type names** — `keyword`, `text`, `long`, `datetime`, `boolean` — which is the only thing in this view a second engine could break |
+| `chart-view.spec.ts` | Group by and Measure redrawing the rows in hand with no query; an average drawn as bars and never as a ring, at the mean of its group rather than the sum |
+| `chart-view.spec.ts` | the generated statement shown before it runs, wrapping the user's own SQL, asking for one row more than its cap; *Cancel* sending nothing |
+| `chart-view.spec.ts` | a grouped answer charted from the server's numbers, the sample warning gone, the grid still holding the user's own rows, and *These rows* going back without a query |
+| `chart-view.spec.ts` | Elasticsearch offered the chart and the two free controls but **not** the re-run, with a sentence that does not name it; MySQL offered it on the identical result |
 | `disconnect-tabs.spec.ts` | three untitled buffers and no dialog at all; the tabs still there afterwards |
 | `disconnect-tabs.spec.ts` | two unsaved files, one dialog, both named in it; *Save all* writing both; *Cancel* leaving the connection up and the backend never asked |
 | `disconnect-tabs.spec.ts` | deleting a connection listing its untitled buffer, and *Cancel* leaving the connection in the rail with its profile undeleted |
@@ -378,7 +465,13 @@ rendered cells instead of `this.rows` took the fit from 427px to 48px and failed
 three tests on *"the fit used the rows in view instead of the result"*; starting
 `widest` at `0` instead of the header's width failed on *"the header's own name
 was cut off by the fit"*; and `children[idx]` in `setColWidth` — the gutter
-offset again, on a second code path — failed five. The Chart view was
+offset again, on a second code path — failed five. The source strip was
+falsified three ways: dropping the `derivedTables` check offered Elasticsearch
+a control it cannot use; `LIMIT 50` instead of 51 failed the generated-SQL
+assertion; and running without waiting for the dialog failed on *"Cancel ran
+the statement anyway"*. The Elasticsearch charts were falsified by taking that
+engine's type names out of `coltype.ts`, which failed two of its five tests and
+none of MySQL's. The Chart view was
 falsified four ways: taking the gap out of a slice failed on the dash sum; a
 ninth slot failed the bars test on its count; dropping the string branch from
 `asNumber` failed the `DECIMAL` sum; and leaving the strip's `onSelect` without
@@ -397,6 +490,19 @@ it and the current rule is written down. Now that the menu exists the case is
 sharper, and still not acted on: a width someone typed into *Set width…* is the
 clearest statement of intent in the pane, and it is the one thing a re-run of
 the same query throws away.
+
+**The grouped re-run is not in Sequence.** A statement went to the server and
+the log does not show it. Stage 35's diagnoses are not logged either, and the
+strip prints the statement it sent, so nothing is hidden — but "every statement
+this app sends is in the log" would be the better rule, and it is not true
+today.
+
+**Elasticsearch has no grouped re-run.** The chart works there in full; only
+the re-run is gated, for the reason in D-6. The way to give it one is to
+compose the grouped query from the original statement's `FROM` tail rather than
+wrapping it — which is *more* reliable on that engine than on MySQL, because
+its SQL has no joins and no CTEs to get wrong. Not built, because it is a second
+code path for the same feature and nothing has asked for it yet.
 
 **`compact` exists twice and the two disagree.** `workload.ts` prints
 `1.2 K` and `1.2 M`; `diagnose.ts` prints `1.2k` and `1.2M`, and rounds. The

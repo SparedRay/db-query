@@ -115,6 +115,24 @@ pub struct Capabilities {
     /// /_sql`, so the toggle is not offered there rather than offered and
     /// disappointing.
     pub diagnose: bool,
+    /// A `SELECT` may read from a parenthesised `SELECT`, with the outer query
+    /// free to aggregate it.
+    ///
+    /// The gate on Stage 40's grouped re-run, which asks the server for the
+    /// proportions of a whole table by wrapping the statement that produced a
+    /// result: `SELECT col, COUNT(*) FROM (<their SQL>) t GROUP BY col`. The
+    /// wrap is what makes that work for *any* statement — a join, a CTE, a
+    /// union — without this app parsing a line of it.
+    ///
+    /// Elasticsearch SQL cannot. Its own limitations page (checked
+    /// 2026-12-15, elastic.co/guide/en/elasticsearch/reference/current/
+    /// sql-limitations.html) supports a sub-select only where it can be
+    /// flattened into one `SELECT`, and says that an enclosing query more
+    /// complex than `SELECT X FROM (SELECT ...) WHERE [simple_condition]` is
+    /// unsupported — which an outer `GROUP BY` is, by definition. So the
+    /// re-run is not offered there rather than offered and refused by the
+    /// server.
+    pub derived_tables: bool,
 }
 
 impl Capabilities {
@@ -140,6 +158,7 @@ impl Capabilities {
             bulk_columns: true,
             workload_digests: true,
             diagnose: true,
+            derived_tables: true,
         }
     }
 
@@ -495,6 +514,7 @@ mod tests {
             bulk_columns: false,
             workload_digests: false,
             diagnose: false,
+            derived_tables: false,
         }
     }
 

@@ -404,6 +404,7 @@ export const MYSQL_CAPS = {
   bulkColumns: true,
   workloadDigests: true,
   diagnose: true,
+  derivedTables: true,
 };
 
 /** A read-only engine, for testing what the UI must not offer. */
@@ -428,6 +429,9 @@ export const READ_ONLY_CAPS = {
   // `POST /_sql` is the only endpoint this engine speaks, and node stats are
   // not behind it — so the performance panel must not be offered (Stage 31).
   workloadDigests: false,
+  // Elasticsearch SQL flattens a sub-select or refuses it; an outer GROUP BY
+  // is the case its own limitations page names as unsupported.
+  derivedTables: false,
 };
 
 export const CONN_INFO = {

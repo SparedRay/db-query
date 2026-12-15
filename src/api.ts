@@ -363,6 +363,12 @@ export interface Capabilities {
   /** The server will describe its own plan and count its own session. The gate
    *  on Diagnose mode (Stage 35). */
   diagnose: boolean;
+  /** A `SELECT` may read from a parenthesised `SELECT`, with the outer query
+   *  free to aggregate it. The gate on the Chart view's grouped re-run (Stage
+   *  40), which wraps the statement that produced a result rather than parsing
+   *  it. Elasticsearch SQL supports a sub-select only where it flattens into
+   *  one `SELECT`, which an outer `GROUP BY` does not — see `engine.rs`. */
+  derivedTables: boolean;
 }
 
 export interface ConnInfo {

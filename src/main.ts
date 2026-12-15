@@ -49,6 +49,8 @@ import {
   type CliStatus,
   type Provider,
   type ScriptResult,
+  type Outcome,
+  type ColumnMeta,
 } from "./api";
 import { copyAndReport, copyText, wireCopyButton } from "./clipboard";
 import { choose, showValue } from "./dialog";
@@ -62,12 +64,18 @@ import {
 } from "./settings";
 import { contextMenu } from "./menu";
 import { busyOutline, icon, type IconName } from "./icons";
-import { columnIcon } from "./coltype";
+import { columnIcon, typeFamily } from "./coltype";
 import { applyTreeFilter, type SchemaLookup } from "./treefilter";
 import { ResultView, cellText, resultSets, type ResultsFor } from "./grid";
-import { paintChart } from "./chartview";
+import { GROUP_LIMIT, groupedSql, paintChart, paintSource } from "./chartview";
 import { paintDiagnoses } from "./diagnose";
-import { TabManager, clearResult, type OutputView, type ScriptTab } from "./tabs";
+import {
+  TabManager,
+  clearResult,
+  type ChartMeasure,
+  type OutputView,
+  type ScriptTab,
+} from "./tabs";
 import {
   SequenceView, emptyLog, entryCount, logText, pushRun, returnedRows, runFrom, runTotals,
   totals, type SeqFilter, type SequenceEntry, type SequenceRun,
@@ -273,6 +281,8 @@ const els = {
   sequencePane: $<HTMLElement>("sequence-pane"),
   diagnosisPane: $<HTMLElement>("diagnosis-pane"),
   chartPane: $<HTMLElement>("chart-pane"),
+  chartSource: $<HTMLElement>("chart-source"),
+  chartBody: $<HTMLElement>("chart-body"),
   seqFilters: $<HTMLElement>("seq-filters"),
   seqAll: $<HTMLButtonElement>("seq-all"),
   seqChanges: $<HTMLButtonElement>("seq-changes"),
@@ -2611,7 +2621,10 @@ function gridOptions(tab: ScriptTab, result: ScriptResult): ResultsFor {
  */
 function showChart(tab: ScriptTab) {
   const onShowResults = () => setOutputView(tab, "results");
-  const say = (message: string) => paintChart(els.chartPane, null, { message, onShowResults });
+  const say = (message: string) => {
+    paintSource(els.chartSource, null);
+    paintChart(els.chartBody, null, { message, onShowResults });
+  };
 
   // The same three sentences Results gives, so the two views never disagree
   // about whether there is anything to look at.
@@ -2634,11 +2647,169 @@ function showChart(tab: ScriptTab) {
         "other statements are in Sequence.",
     );
   }
-  paintChart(
-    els.chartPane,
-    { columns: outcome.columns, rows: outcome.rows, truncated: outcome.truncated },
-    { onShowResults },
+  const statement = tab.result.statements[results.activeIndex()];
+  const caps = tab.connectionId ? capsFor(tab.connectionId) : null;
+  const grouped = tab.chart.grouped;
+
+  // The chart first, because what it decided is what the strip has to show.
+  const plan = paintChart(
+    els.chartBody,
+    grouped
+      ? { columns: grouped.columns, rows: grouped.rows, truncated: grouped.truncated }
+      : { columns: outcome.columns, rows: outcome.rows, truncated: outcome.truncated },
+    grouped
+      ? {
+          // From the answer rather than from the controls: the strip can be
+          // changed after a grouping ran, and the chart must describe what it
+          // is drawing, not what the next Ask would draw.
+          by: grouped.by,
+          of: grouped.of,
+          measure: grouped.measure,
+          preAggregated: true,
+          onShowResults,
+        }
+      : { by: tab.chart.by, of: tab.chart.of, measure: tab.chart.measure, onShowResults },
   );
+
+  // **The strip always offers the result's own columns**, even while a grouped
+  // answer is on screen: what you can group by is a fact about the query that
+  // ran, not about the two columns the server sent back from the last grouping.
+  const showing =
+    plan.form === "none"
+      ? {
+          by: tab.chart.by ?? outcome.columns[0]?.name ?? "",
+          measure: tab.chart.measure ?? ("count" as const),
+          of: tab.chart.of,
+        }
+      : { by: plan.by, measure: plan.measure, of: plan.of };
+
+  paintSource(els.chartSource, {
+    showing,
+    columns: outcome.columns,
+    state: tab.chart,
+    canGroup: (caps?.derivedTables ?? false) && !!statement,
+    cannotGroupWhy: caps?.derivedTables
+      ? "This result did not come from a statement that can be re-run."
+      : // Not named, deliberately. The gate is a capability, and a sentence that
+        // said "Elasticsearch cannot" would be a claim about an engine where
+        // what is true is a claim about a feature — the next engine without
+        // derived tables would make it a lie without changing a line.
+        "This engine cannot group a result after the fact: its SQL takes a " +
+        "sub-select only where it can flatten it into one query. Write the " +
+        "GROUP BY into the statement itself.",
+    busy: tab.busy,
+    onChange: () => {
+      // A change to Group by or Measure describes the chart, not its source —
+      // so the picture already on screen is redrawn, and a grouped answer that
+      // no longer matches the controls is dropped rather than left to look as
+      // though it answered the new question.
+      tab.chart.grouped = null;
+      showChart(tab);
+    },
+    onAskServer: () => void askServerGrouped(tab, outcome, statement?.sql ?? "", showing),
+    onTheseRows: () => {
+      tab.chart.grouped = null;
+      showChart(tab);
+    },
+  });
+}
+
+/**
+ * Ask the server for the proportions of the whole table.
+ *
+ * **Shown before it runs**, which is the rule this stage took on the moment it
+ * started generating SQL — the same one `showGenerated` obeys for a `DROP`.
+ * The answer is kept beside the result rather than in it, exactly as Stage 35
+ * keeps a diagnosis: this is the Chart view's question, not the user's run, and
+ * putting it in `tab.result` would replace the grid under them.
+ */
+async function askServerGrouped(
+  tab: ScriptTab,
+  outcome: Outcome,
+  sql: string,
+  // What the chart on screen is doing — which is what "group this properly"
+  // has to mean. Taking it from `tab.chart` would send a count where the
+  // picture beside the button is showing a sum nobody had to ask for.
+  showing: { by: string; measure: ChartMeasure; of: string | null },
+) {
+  if (outcome.type !== "rows" || !sql.trim()) return;
+  const by = showing.by || firstGroupable(outcome.columns);
+  if (!by) return;
+  const column = outcome.columns.find((c) => c.name === by);
+  const measure = showing.measure;
+  const of = measure === "count" ? null : showing.of;
+  const generated = groupedSql({
+    sql,
+    by,
+    of,
+    measure,
+    temporal: !!column && typeFamily(column.sqlType) === "temporal",
+  });
+
+  const body = document.createElement("div");
+  const lead = document.createElement("p");
+  lead.textContent =
+    "This groups the whole table rather than the rows that came back. It is a " +
+    "SELECT, and it runs without the auto-LIMIT, so the statement below is " +
+    "exactly what will be sent.";
+  const pre = document.createElement("pre");
+  pre.className = "chart-sql";
+  pre.textContent = generated;
+  body.append(lead, pre);
+
+  const pick = await choose("Run this?", body, [
+    { value: "run", label: "Run", primary: true },
+    { value: "tab", label: "Open in a tab" },
+    { value: "cancel", label: "Cancel" },
+  ]);
+  if (pick === "tab") {
+    tabs.create({ contents: generated, title: "grouped", sourceTable: null });
+    view.focus();
+    return;
+  }
+  if (pick !== "run") return;
+
+  setBusy(tab, true);
+  tab.runningWhat = "Chart grouping";
+  if (isFocused(tab)) showResults(tab);
+  try {
+    // No auto-LIMIT: the statement carries its own, and rewriting a statement
+    // the user has just approved would send something other than what they saw.
+    const res = await api.runScript(tab.id, generated, false, null);
+    const out = res.statements[0]?.outcome;
+    if (!out || out.type !== "rows") {
+      showNote(out?.type === "error" ? out.message : "The grouping returned nothing.");
+      return;
+    }
+    // One more row than asked for means there were more groups — the only way
+    // to know, since this statement carries its own LIMIT rather than the
+    // run's, so nothing else sets `truncated`.
+    const more = out.rows.length > GROUP_LIMIT;
+    tab.chart.grouped = {
+      sql: generated,
+      columns: out.columns,
+      rows: more ? out.rows.slice(0, GROUP_LIMIT) : out.rows,
+      truncated: more,
+      by,
+      of,
+      measure,
+    };
+  } catch (e) {
+    showNote(String(e));
+  } finally {
+    tab.runningWhat = null;
+    setBusy(tab, false);
+    if (isFocused(tab)) showResults(tab);
+  }
+}
+
+/** The column the strip shows as chosen before anybody chooses one. */
+function firstGroupable(columns: ColumnMeta[]): string | null {
+  const named = columns.find((c) => {
+    const f = typeFamily(c.sqlType);
+    return f === "text" || f === "bool" || f === "temporal";
+  });
+  return (named ?? columns[0])?.name ?? null;
 }
 
 /**

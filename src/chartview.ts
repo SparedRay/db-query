@@ -36,6 +36,7 @@ import type { CellValue, ColumnMeta } from "./api";
 import { cellText } from "./grid";
 import { typeFamily, type TypeFamily } from "./coltype";
 import { donut, rankedBars, type Slice, type Slot, type BarRow } from "./charts";
+import type { ChartMeasure, ChartState } from "./tabs";
 
 /** How many named slices the validated palette has. The ninth is `Other`. */
 const SLOTS = 8;
@@ -66,9 +67,10 @@ export type ChartPlan =
   | {
       form: "donut" | "bars";
       /** The column whose values name the parts. */
-      by: ColumnMeta;
+      by: string;
       /** The column being measured, or null when the measure is a row count. */
-      of: ColumnMeta | null;
+      of: string | null;
+      measure: ChartMeasure;
       /** Time order rather than size order: a temporal axis has its own. */
       ordered: boolean;
       groups: Group[];
@@ -76,6 +78,28 @@ export type ChartPlan =
       folded: number;
     }
   | { form: "none"; why: string };
+
+/**
+ * What to chart, when something other than the column types is deciding.
+ *
+ * Every field is optional and every one of them has the same fallback: the
+ * rule §4.4 states. The source strip fills them in; a result arriving with no
+ * strip touched behaves exactly as it did before the strip existed.
+ */
+export interface ChartOptions {
+  /** Group by this column, by name. */
+  by?: string | null;
+  /** `null` and absent both mean "let the column types decide". */
+  measure?: ChartMeasure | null;
+  /** The numeric column a sum or an average is over. */
+  of?: string | null;
+  /**
+   * The rows are already one per group — column 0 names it, column 1 measures
+   * it. What the server sends back from a grouped re-run, where the grouping
+   * and the measure have already happened and this side only draws.
+   */
+  preAggregated?: boolean;
+}
 
 /**
  * Which column names the parts, and which one measures them.
@@ -141,24 +165,43 @@ function group(
   src: ChartSource,
   byIndex: number,
   ofIndex: number,
+  measure: ChartMeasure,
   bucket: (label: string) => string = (l) => l,
 ): Group[] {
-  const totals = new Map<string, number>();
+  // `n` counts the rows whose measure was a number, which is what an average
+  // divides by — `AVG` ignores NULLs rather than treating them as zero, and a
+  // chart that did otherwise would quietly report a different statistic from
+  // the one the same query would give.
+  const totals = new Map<string, { sum: number; rows: number; n: number }>();
   for (const row of src.rows) {
     const cell = row[byIndex];
     if (cell === undefined) continue;
     const label = bucket(cellText(cell) ?? "NULL");
-    if (ofIndex < 0) {
-      totals.set(label, (totals.get(label) ?? 0) + 1);
-      continue;
+    const at = totals.get(label) ?? { sum: 0, rows: 0, n: 0 };
+    at.rows += 1;
+    if (ofIndex >= 0) {
+      const v = asNumber(row[ofIndex] ?? null);
+      // A row whose measure is NULL contributes nothing to the sum, exactly as
+      // `SUM` has it, and does not remove its group: the group still exists, at
+      // zero, if every one of its rows is NULL.
+      if (v !== null) {
+        at.sum += v;
+        at.n += 1;
+      }
     }
-    const n = asNumber(row[ofIndex] ?? null);
-    // A row whose measure is NULL contributes nothing, exactly as `SUM` has it.
-    // It is not dropped from the group: the group still exists, at zero, if
-    // every one of its rows is NULL.
-    totals.set(label, (totals.get(label) ?? 0) + (n ?? 0));
+    totals.set(label, at);
   }
-  return Array.from(totals, ([label, value]) => ({ label, value }));
+  return Array.from(totals, ([label, t]) => ({
+    label,
+    value:
+      measure === "count" || ofIndex < 0
+        ? t.rows
+        : measure === "avg"
+          ? t.n > 0
+            ? t.sum / t.n
+            : 0
+          : t.sum,
+  }));
 }
 
 /**
@@ -172,11 +215,68 @@ function toDay(label: string): string {
 }
 
 /** Decide what to draw. Exported for the tests, which assert the table above. */
-export function planChart(src: ChartSource): ChartPlan {
+export function planChart(src: ChartSource, opts: ChartOptions = {}): ChartPlan {
   if (src.columns.length === 0) return { form: "none", why: "This result has no columns." };
   if (src.rows.length === 0) return { form: "none", why: "This result has no rows to chart." };
 
-  const { by, byIndex, of, ofIndex, temporal } = pickColumns(src.columns);
+  // A grouped re-run's answer is already one row per group, so there is nothing
+  // to aggregate here — only to read. Positional rather than by name: the
+  // server owns what it calls a computed column, and the two columns the
+  // generated statement asks for are the two it sends back, in that order.
+  if (opts.preAggregated) {
+    const measure = opts.measure ?? "count";
+    if (src.columns.length < 2) {
+      return { form: "none", why: "The grouped result did not come back with two columns." };
+    }
+    const groups = src.rows
+      .filter((r) => r[0] !== undefined)
+      .map((r) => ({
+        label: cellText(r[0] ?? null) ?? "NULL",
+        value: asNumber(r[1] ?? null) ?? 0,
+      }));
+    const ordered = typeFamily(src.columns[0].sqlType) === "temporal";
+    if (ordered) groups.sort((a, b) => a.label.localeCompare(b.label));
+    else groups.sort((a, b) => b.value - a.value || a.label.localeCompare(b.label));
+    const folded = Math.max(0, groups.length - BARS);
+    const kept = folded > 0 ? groups.slice(0, BARS) : groups;
+    if (folded > 0) {
+      kept.push({
+        label: `Other (${folded})`,
+        value: groups.slice(BARS).reduce((n, g) => n + g.value, 0),
+      });
+    }
+    return {
+      // The same rule as below, for the same reason: a count divides a whole
+      // into parts, a sum of a column does too, and **an average does not** —
+      // averages do not add up to anything, so a ring of them would be a
+      // picture of a quantity that does not exist.
+      form: !ordered && measure === "count" && groups.length <= SLOTS ? "donut" : "bars",
+      by: opts.by ?? src.columns[0].name,
+      of: measure === "count" ? null : (opts.of ?? src.columns[1].name),
+      measure,
+      ordered,
+      groups: kept,
+      folded,
+    };
+  }
+
+  const chosen = opts.by ? src.columns.findIndex((c) => c.name === opts.by) : -1;
+  const auto = pickColumns(src.columns);
+  const byIndex = chosen >= 0 ? chosen : auto.byIndex;
+  const by = src.columns[byIndex] ?? null;
+  const temporal = byIndex >= 0 && typeFamily(src.columns[byIndex].sqlType) === "temporal";
+  // **What is measured is decided before what the measure is called.** With
+  // nothing chosen, the first numeric column is summed — the rule §4.4 states,
+  // and the reason `ChartState.measure` starts at null rather than "count".
+  const ofIndex =
+    opts.measure === "count"
+      ? -1
+      : opts.of
+        ? src.columns.findIndex((c) => c.name === opts.of && c.name !== by?.name)
+        : auto.ofIndex;
+  const of = src.columns[ofIndex] ?? null;
+  const measure: ChartMeasure = opts.measure ?? (ofIndex >= 0 ? "sum" : "count");
+
   if (!by) {
     return {
       form: "none",
@@ -192,8 +292,10 @@ export function planChart(src: ChartSource): ChartPlan {
   // that can be taken from the text itself, without knowing the range or the
   // server's idea of a week — and a result that turns out to span one day
   // falls back to the full timestamps, because there the detail *is* the shape.
-  let groups = temporal ? group(src, byIndex, ofIndex, toDay) : group(src, byIndex, ofIndex);
-  if (temporal && groups.length <= 1) groups = group(src, byIndex, ofIndex);
+  let groups = temporal
+    ? group(src, byIndex, ofIndex, measure, toDay)
+    : group(src, byIndex, ofIndex, measure);
+  if (temporal && groups.length <= 1) groups = group(src, byIndex, ofIndex, measure);
   // Time order for a temporal label, size order for everything else. Sorted on
   // the painted text, which for every temporal format MySQL and Elasticsearch
   // send is already in chronological order when sorted as a string.
@@ -205,6 +307,7 @@ export function planChart(src: ChartSource): ChartPlan {
   // ever the answer to "how do the rows divide up", which is the one question
   // the slot ceiling is a real limit on.
   const asBars = temporal || ofIndex >= 0 || groups.length > SLOTS;
+  const ofName = ofIndex >= 0 ? (of?.name ?? null) : null;
   const cap = asBars ? BARS : SLOTS;
   const folded = Math.max(0, groups.length - cap);
   const kept = folded > 0 ? groups.slice(0, cap) : groups;
@@ -215,7 +318,15 @@ export function planChart(src: ChartSource): ChartPlan {
     kept.push({ label: `Other (${folded})`, value: rest });
   }
 
-  return { form: asBars ? "bars" : "donut", by, of, ordered: temporal, groups: kept, folded };
+  return {
+    form: asBars ? "bars" : "donut",
+    by: by.name,
+    of: ofName,
+    measure: ofName ? measure : "count",
+    ordered: temporal,
+    groups: kept,
+    folded,
+  };
 }
 
 /**
@@ -247,8 +358,13 @@ function share(value: number, total: number): string {
 
 /** What the chart is of, as a sentence fragment: `Rows by status`. */
 function heading(plan: Extract<ChartPlan, { form: "donut" | "bars" }>): string {
-  const measure = plan.of ? `Sum of ${plan.of.name}` : "Rows";
-  return `${measure} by ${plan.by.name}`;
+  const what =
+    !plan.of || plan.measure === "count"
+      ? "Rows"
+      : plan.measure === "avg"
+        ? `Average ${plan.of}`
+        : `Sum of ${plan.of}`;
+  return `${what} by ${plan.by}`;
 }
 
 function el(tag: string, cls: string, text?: string): HTMLElement {
@@ -269,16 +385,16 @@ function el(tag: string, cls: string, text?: string): HTMLElement {
 export function paintChart(
   host: HTMLElement,
   src: ChartSource | null,
-  opts: { message?: string; onShowResults: () => void },
-) {
+  opts: ChartOptions & { message?: string; onShowResults: () => void },
+): ChartPlan {
   host.replaceChildren();
 
   if (opts.message !== undefined || !src) {
     host.append(el("div", "empty", opts.message ?? "Nothing to chart yet."));
-    return;
+    return { form: "none", why: opts.message ?? "" };
   }
 
-  const plan = planChart(src);
+  const plan = planChart(src, opts);
   if (plan.form === "none") {
     const box = el("div", "empty");
     box.append(el("p", "", plan.why));
@@ -286,7 +402,7 @@ export function paintChart(
     back.onclick = opts.onShowResults;
     box.append(back);
     host.append(box);
-    return;
+    return plan;
   }
 
   const total = plan.groups.reduce((n, g) => n + Math.max(0, g.value), 0);
@@ -316,7 +432,7 @@ export function paintChart(
     host.append(
       donut(slices, {
         centre: figure(total),
-        centreNote: plan.of ? plan.of.name : "rows",
+        centreNote: plan.of ?? "rows",
         label: `${heading(plan)}: ${slices.map((s) => `${s.label} ${s.share}`).join(", ")}`,
       }),
     );
@@ -335,8 +451,11 @@ export function paintChart(
   const notes: string[] = [];
   if (src.truncated) {
     notes.push(
-      "This result was truncated by the row limit, so these are the proportions " +
-        "of the rows that came back — not of the whole table.",
+      opts.preAggregated
+        ? "The grouped answer was itself cut off by the row limit, so there are " +
+          "more groups than these."
+        : "This result was truncated by the row limit, so these are the proportions " +
+          "of the rows that came back — not of the whole table.",
     );
   }
   if (plan.folded > 0) {
@@ -345,4 +464,208 @@ export function paintChart(
     );
   }
   if (notes.length) host.append(el("p", "chart-note", notes.join(" ")));
+  // Handed back so the strip above can show what the chart is *actually*
+  // doing, which is not the same as what anybody chose: with nothing chosen
+  // the column types decide, and the controls still have to say so.
+  return plan;
+}
+
+// --------------------------------------------------------- the grouped re-run
+
+/**
+ * How many groups the generated statement asks for.
+ *
+ * One more than this is actually requested, so that "there were more" can be
+ * told from "there were exactly this many" without a second query — the same
+ * trick a paginator uses, and the only way to know, since the statement
+ * carries its own `LIMIT` rather than the run's auto-LIMIT.
+ */
+export const GROUP_LIMIT = 50;
+
+/** MySQL identifier quoting: a backtick inside a name is doubled. */
+function q(name: string): string {
+  return "`" + name.replace(/`/g, "``") + "`";
+}
+
+/**
+ * The statement that answers "what are the proportions in the whole table".
+ *
+ * **The user's SQL is wrapped, not parsed.** A derived table makes this work
+ * for any statement they could have written — a join, a CTE, a union — without
+ * this app understanding a line of it, and without rewriting what they typed.
+ * It is also why the feature is gated: see `derived_tables` in `engine.rs`.
+ *
+ * **`sql`, not `effectiveSql`.** The statement that *ran* carries the run's
+ * auto-LIMIT, and wrapping that would group the same truncated page the chart
+ * is trying to escape — the proportions of a sample, computed more expensively.
+ *
+ * `GROUP BY 1` / `ORDER BY 2` are positional on purpose: the alternative is
+ * repeating the grouping expression in three places, where two of them can
+ * drift. A temporal grouping orders by the day instead, descending, because
+ * the window worth having there is the most recent one rather than the biggest.
+ */
+export function groupedSql(opts: {
+  sql: string;
+  by: string;
+  of: string | null;
+  measure: ChartMeasure;
+  temporal: boolean;
+}): string {
+  const inner = opts.sql.trim().replace(/;+\s*$/, "");
+  const key = opts.temporal ? `DATE(${q(opts.by)})` : q(opts.by);
+  const value =
+    opts.measure === "count" || !opts.of
+      ? "COUNT(*)"
+      : `${opts.measure === "avg" ? "AVG" : "SUM"}(${q(opts.of)})`;
+  const order = opts.temporal ? "ORDER BY 1 DESC" : "ORDER BY 2 DESC";
+  return (
+    `SELECT ${key}, ${value}\n` +
+    `FROM (\n${inner}\n) AS ${q("chart_source")}\n` +
+    `GROUP BY 1\n${order}\n` +
+    `LIMIT ${GROUP_LIMIT + 1}`
+  );
+}
+
+// ------------------------------------------------------------- the source strip
+
+/** What the strip above the chart needs to draw itself. */
+export interface SourceStrip {
+  columns: ColumnMeta[];
+  state: ChartState;
+  /**
+   * What the chart on screen is actually doing, for the selects to show.
+   *
+   * Read back from the plan rather than from `state`, because `state` is null
+   * until somebody touches a control and the controls must still show the
+   * truth — "Group by status, count the rows" is the answer whether a person
+   * chose it or the column types did.
+   */
+  showing: { by: string; measure: ChartMeasure; of: string | null };
+  /**
+   * Whether this connection's engine can answer a grouped re-run at all.
+   *
+   * A capability, never a check on the engine's name — see `derived_tables` in
+   * `engine.rs`. Where it is false the control is absent rather than present
+   * and refused, and a sentence says what the engine cannot do.
+   */
+  canGroup: boolean;
+  /** Why not, when it cannot. Shown in place of the control. */
+  cannotGroupWhy: string;
+  busy: boolean;
+  /** Group-by or measure changed: redraw from the rows in hand. */
+  onChange: () => void;
+  /** Generate the statement, show it, and run it if they say so. */
+  onAskServer: () => void;
+  /** Back to the rows in hand, dropping the grouped answer. */
+  onTheseRows: () => void;
+}
+
+/**
+ * The strip above the chart.
+ *
+ * **Group by and Measure apply to both sources.** They describe the chart, not
+ * where its numbers came from — so changing them redraws the rows in hand at
+ * once, and asking the server sends whatever they currently say. Source is the
+ * separate question of *which rows*, and it is the only control here that
+ * costs a round trip.
+ */
+export function paintSource(host: HTMLElement, s: SourceStrip | null) {
+  host.replaceChildren();
+  host.hidden = s === null;
+  if (!s) return;
+
+  const grouped = s.state.grouped;
+
+  const field = (label: string, control: HTMLElement) => {
+    const wrap = el("label", "chart-field");
+    wrap.append(el("span", "chart-field-name", label), control);
+    return wrap;
+  };
+
+  const by = document.createElement("select");
+  by.className = "chart-by";
+  for (const c of s.columns) {
+    const o = document.createElement("option");
+    o.value = c.name;
+    o.textContent = c.name;
+    o.selected = c.name === s.showing.by;
+    by.append(o);
+  }
+  by.onchange = () => {
+    s.state.by = by.value;
+    s.onChange();
+  };
+
+  // One control for the measure rather than two, because "Sum of" with no
+  // column chosen is not a measure and a disabled second select beside it is
+  // one more thing to explain. Only numeric columns can be summed, so they are
+  // the only ones offered.
+  const measure = document.createElement("select");
+  measure.className = "chart-measure";
+  const options: Array<{ value: string; label: string }> = [
+    { value: "count", label: "Count of rows" },
+  ];
+  for (const c of s.columns.filter((c) => typeFamily(c.sqlType) === "numeric")) {
+    options.push({ value: `sum:${c.name}`, label: `Sum of ${c.name}` });
+    options.push({ value: `avg:${c.name}`, label: `Average ${c.name}` });
+  }
+  const current =
+    s.showing.measure === "count" || !s.showing.of
+      ? "count"
+      : `${s.showing.measure}:${s.showing.of}`;
+  for (const o of options) {
+    const node = document.createElement("option");
+    node.value = o.value;
+    node.textContent = o.label;
+    node.selected = o.value === current;
+    measure.append(node);
+  }
+  measure.onchange = () => {
+    const [kind, name] = measure.value.split(":");
+    s.state.measure = kind === "avg" ? "avg" : kind === "sum" ? "sum" : "count";
+    s.state.of = kind === "count" ? null : (name ?? null);
+    s.onChange();
+  };
+
+  host.append(field("Group by", by), field("Measure", measure));
+
+  if (s.canGroup) {
+    const seg = el("div", "seg chart-src");
+    seg.setAttribute("role", "group");
+    seg.setAttribute("aria-label", "Where the chart's numbers come from");
+
+    const rows = el("button", "seg-btn", "These rows") as HTMLButtonElement;
+    rows.type = "button";
+    rows.id = "chart-src-rows";
+    rows.setAttribute("aria-pressed", String(grouped === null));
+    rows.disabled = s.busy;
+    rows.title = "Chart the rows this tab already has.";
+    rows.onclick = () => {
+      if (grouped !== null) s.onTheseRows();
+    };
+
+    const server = el("button", "seg-btn", "Ask the server") as HTMLButtonElement;
+    server.type = "button";
+    server.id = "chart-src-server";
+    server.setAttribute("aria-pressed", String(grouped !== null));
+    server.disabled = s.busy;
+    server.title =
+      "Group the whole table rather than the rows that came back. " +
+      "The statement is shown before it runs.";
+    server.onclick = s.onAskServer;
+
+    seg.append(rows, server);
+    host.append(field("Source", seg));
+  } else {
+    host.append(field("Source", el("span", "chart-src-no", s.cannotGroupWhy)));
+  }
+
+  if (grouped) {
+    // What ran, in full on hover. Not a paraphrase: this is the one place in
+    // the app where a statement nobody typed is sent on their behalf, and the
+    // statement itself is the only honest account of it.
+    const ran = el("code", "chart-ran", grouped.sql);
+    ran.title = grouped.sql;
+    host.append(ran);
+  }
 }

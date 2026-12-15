@@ -1735,6 +1735,16 @@ dialog.ask p {
 /* A question with a value to type. The field sits between the sentence and the
    buttons rather than inside the sentence, so the dialog reads top to bottom:
    what is being asked, what you are changing it to, what happens next. */
+/* The generated statement, in the dialog that asks whether to run it. Shown in
+   full and scrollable rather than ellipsised: "shown before it runs" means the
+   whole thing, or it is not shown. */
+dialog.ask .chart-sql {
+  margin: 10px 0 0; padding: 8px 10px; max-height: 220px; overflow: auto;
+  font: 11px var(--mono); line-height: 1.5; color: var(--fg);
+  background: var(--bg); border: 1px solid var(--border); border-radius: 4px;
+  white-space: pre;
+}
+
 dialog.ask .ask-field { display: flex; align-items: center; gap: 7px; margin-top: 11px; }
 /* Only the width and the stacking margin: everything else about a dialog input
    is already settled by the `dialog input[type=...]` rule below, and a second
@@ -3112,18 +3122,43 @@ button .spinner {
 
 /* Stage 40. The Chart view, laid out like the diagnosis pane beside it: one
    scrolling region under the result-set strip, which Chart keeps. */
-.chart-pane {
+.chart-pane { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
+/* The strip does not scroll with the chart: it is what you reach for when the
+   chart is not answering the question, so it has to be where you left it. */
+.chart-source {
+  flex: none; display: flex; align-items: center; gap: 14px; flex-wrap: wrap;
+  padding: 7px 14px; border-bottom: 1px solid var(--border);
+  background: var(--bg-raised);
+}
+.chart-field { display: inline-flex; align-items: center; gap: 6px; margin: 0; }
+.chart-field-name { font-size: 11px; color: var(--fg-dim); }
+/* Size only. The base `select` rule already draws the chevron, and the
+   `background` *shorthand* here would wipe its `background-size` and blow the
+   arrow up to the height of the box — which is the mistake the comment on that
+   rule warns about, made once more. */
+.chart-source select {
+  padding: 3px 24px 3px 7px; font-size: 11.5px; border-radius: 4px; max-width: 180px;
+}
+.chart-source select:focus { outline: none; border-color: var(--accent); }
+.chart-src-no { font-size: 11px; color: var(--fg-dim); max-width: 52ch; line-height: 1.45; }
+/* What actually ran, on one line. The whole statement is on its hover — this
+   is the one place in the app where SQL nobody typed went to a server. */
+.chart-ran {
+  flex: 1 1 200px; min-width: 0; font-family: var(--mono); font-size: 10.5px;
+  color: var(--fg-dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.chart-body {
   flex: 1 1 auto; min-height: 0; overflow: auto;
   padding: 12px 14px 16px; display: flex; flex-direction: column; gap: 12px;
 }
-.chart-pane > .empty { margin: auto; max-width: 52ch; text-align: center; }
-.chart-pane > .empty p { margin: 0 0 10px; line-height: 1.6; }
+.chart-body > .empty { margin: auto; max-width: 52ch; text-align: center; }
+.chart-body > .empty p { margin: 0 0 10px; line-height: 1.6; }
 /* Capped, and left-aligned rather than centred. The output pane is as wide as
    the window; a legend stretched across all of it puts a name and its figure
    half a metre apart on a wide screen, and a bar chart whose rows are 1200px
    long is a ruler, not a comparison. */
-.chart-pane > .chart-donut { max-width: 640px; }
-.chart-pane > .chart-plot, .chart-pane > .chart-note { max-width: 760px; }
+.chart-body > .chart-donut { max-width: 640px; }
+.chart-body > .chart-plot, .chart-body > .chart-note { max-width: 760px; }
 .chart-head { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
 /* The title says what is plotted against what. It is the axis labels this
    chart does not otherwise have, so it is a heading rather than a caption. */

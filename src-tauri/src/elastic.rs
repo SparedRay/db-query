@@ -70,6 +70,11 @@ pub fn capabilities() -> Capabilities {
         workload_digests: false,
         // No EXPLAIN and no session counters through `POST /_sql`: there is
         // nothing to diagnose with, so the toggle is never offered.
+        // Its own SQL limitations page allows a sub-select only where it can
+        // be flattened into one SELECT, and an outer GROUP BY is exactly the
+        // case it names as unsupported. So the chart's grouped re-run is not
+        // offered here rather than offered and refused by the server.
+        derived_tables: false,
         diagnose: false,
     }
 }

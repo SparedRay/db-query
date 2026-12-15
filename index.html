@@ -305,7 +305,14 @@
             <!-- Stage 40. One chart of the result set selected in the strip
                  above, chosen from the column types. Built by `chartview.ts`;
                  it says why when a result cannot be charted. -->
-            <div id="chart-pane" class="chart-pane" hidden></div>
+            <div id="chart-pane" class="chart-pane" hidden>
+              <!-- The only strip in the app that configures a view rather than
+                   acting on it. Group by and Measure describe the chart and
+                   redraw the rows in hand; Source is the separate question of
+                   which rows, and the only control here that costs a query. -->
+              <div id="chart-source" class="chart-source" hidden></div>
+              <div id="chart-body" class="chart-body"></div>
+            </div>
             <!-- Two rows. The note used to sit between the status chips and the
                  buttons, which left it a few characters wide: the chips wrapped
                  into a vertical stack to make room, and the sentence was

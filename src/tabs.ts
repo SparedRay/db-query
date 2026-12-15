@@ -4,7 +4,14 @@
 import type { EditorState, Text } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
 
-import type { ScriptResult, SkippedStatement, SourceTable, StatementDiagnosis } from "./api";
+import type {
+  CellValue,
+  ColumnMeta,
+  ScriptResult,
+  SkippedStatement,
+  SourceTable,
+  StatementDiagnosis,
+} from "./api";
 import { createEditorState, STARTER_DOC } from "./editor";
 import { icon, type IconName } from "./icons";
 import { emptySelection, type GridSelection } from "./grid";
@@ -73,6 +80,15 @@ export interface ScriptTab {
   diagnoseSkipped: SkippedStatement[];
   /** Which statements Sequence is showing. Per tab, like the view itself. */
   seqFilter: SeqFilter;
+  /**
+   * How the Chart view is configured, and the grouped result it asked the
+   * server for, if any (Stage 40).
+   *
+   * Part of `emptyResultState`, which is the whole point: a chart is a reading
+   * of *this* result, and the next run may not have the same columns to group
+   * by — the same reason `colWidths` is cleared there.
+   */
+  chart: ChartState;
   /**
    * What the run in flight was called, while `busy` — null otherwise.
    *
@@ -236,8 +252,49 @@ let idSeq = 0;
  * came from, not what the last run returned, so closing a result must not throw
  * away the fidelity a browse action gave the next export.
  */
+/** What a measure does to the rows in a group. */
+export type ChartMeasure = "count" | "sum" | "avg";
+
+/**
+ * The grouped re-run's answer, with the statement that produced it.
+ *
+ * Beside `result` rather than in it, for the reason Stage 35's diagnoses are:
+ * this is the Chart view's own question to the server, not the user's run, and
+ * putting it in `result` would replace the grid under them.
+ */
+export interface GroupedChart {
+  /** Exactly what was sent — the thing they approved before it ran. */
+  sql: string;
+  columns: ColumnMeta[];
+  rows: CellValue[][];
+  truncated: boolean;
+  by: string;
+  of: string | null;
+  measure: ChartMeasure;
+}
+
+export interface ChartState {
+  /** Column to group by; null means "let the column types choose". */
+  by: string | null;
+  /**
+   * What the measure is — **null until somebody says**, which is not the same
+   * as `"count"`. A result of a name and a number charts the sum of the number
+   * without anyone asking for it (§4.4), and a state that started at `"count"`
+   * would quietly overrule that rule the moment this field existed.
+   */
+  measure: ChartMeasure | null;
+  /** The numeric column a sum or an average is over. */
+  of: string | null;
+  grouped: GroupedChart | null;
+}
+
+export function emptyChartState(): ChartState {
+  return { by: null, measure: null, of: null, grouped: null };
+}
+
 export function emptyResultState() {
   return {
+    chart: emptyChartState(),
     result: null as ScriptResult | null,
     error: null as string | null,
     resultBase: 0,

@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { calls, connect, rowsResult } from "./harness";
+import { CONN_INFO, READ_ONLY_CAPS, calls, connect, rowsResult } from "./harness";
 
 /**
  * Stage 40 §4.4: the Chart view.
@@ -13,10 +13,18 @@ import { calls, connect, rowsResult } from "./harness";
 
 type Col = { name: string; sqlType?: string };
 
-async function chartOf(page: Page, columns: Col[], rows: unknown[][], truncated = false) {
+async function chartOf(
+  page: Page,
+  columns: Col[],
+  rows: unknown[][],
+  opts: { truncated?: boolean; elastic?: boolean } = {},
+) {
   await connect(page, {
     statement_at_cursor: () => ({ sql: "SELECT 1", start: 0 }),
-    run_script: () => rowsResult(columns, rows, { truncated }),
+    run_script: () => rowsResult(columns, rows, { truncated: opts.truncated }),
+    ...(opts.elastic
+      ? { connect: () => ({ ...CONN_INFO, capabilities: READ_ONLY_CAPS }) }
+      : {}),
   });
   await page.locator(".cm-content").click();
   await page.keyboard.type("SELECT 1");
@@ -242,7 +250,7 @@ test("a result of only numbers says why it cannot be charted", async ({ page }) 
  * over the whole of it.
  */
 test("a truncated result is charted with a warning that it is a sample", async ({ page }) => {
-  await chartOf(page, [{ name: "status" }], STATUS, true);
+  await chartOf(page, [{ name: "status" }], STATUS, { truncated: true });
   await expect(page.locator("#chart-pane .chart-note")).toContainText(
     "not of the whole table",
   );
@@ -321,3 +329,268 @@ test("switching to the chart runs no query", async ({ page }) => {
   expect(await asked(), "the chart view asked the server for something").toEqual(before);
 });
 
+/**
+ * **The same three charts, on Elasticsearch.**
+ *
+ * Nothing in the Chart view asks the server anything, so what could break on a
+ * second engine is the *type names*: `coltype.ts` reads the type as the server
+ * spells it, and Elasticsearch spells its own — `keyword` where MySQL says
+ * `VARCHAR`, `long` where it says `BIGINT`, `datetime` where it says
+ * `DATETIME`. A family table that only knew MySQL's vocabulary would quietly
+ * decide an index has no column to group by.
+ *
+ * These are the names Elasticsearch's SQL API puts in `columns[].type`, which
+ * is where `httpsql.rs` reads them from.
+ */
+test.describe("on Elasticsearch", () => {
+  test("a keyword column is charted as a donut", async ({ page }) => {
+    await chartOf(page, [{ name: "shipment_status", sqlType: "keyword" }], STATUS, {
+      elastic: true,
+    });
+    await expect(page.locator("#chart-pane .chart-title")).toHaveText(
+      "Rows by shipment_status",
+    );
+    await expect(page.locator("#chart-pane .chart-ring-total")).toHaveText("100");
+    expect(await legend(page)).toEqual([
+      { name: "open", value: "50", share: "50%" },
+      { name: "closed", value: "30", share: "30%" },
+      { name: "pending", value: "20", share: "20%" },
+    ]);
+  });
+
+  test("a long column is summed, not treated as a label", async ({ page }) => {
+    await chartOf(
+      page,
+      [
+        { name: "region", sqlType: "keyword" },
+        { name: "units", sqlType: "long" },
+      ],
+      [
+        ["emea", 40],
+        ["emea", 2],
+        ["apac", 7],
+      ],
+      { elastic: true },
+    );
+    await expect(page.locator("#chart-pane .chart-title")).toHaveText("Sum of units by region");
+    const values = await page
+      .locator("#chart-pane .chart-val")
+      .evaluateAll((n) => n.map((e) => e.textContent));
+    expect(values).toEqual(["42", "7"]);
+  });
+
+  test("a datetime column is bucketed by day, as on MySQL", async ({ page }) => {
+    await chartOf(
+      page,
+      [
+        { name: "@timestamp", sqlType: "datetime" },
+        { name: "bytes", sqlType: "long" },
+      ],
+      [
+        ["2026-03-04 09:12:41", 3],
+        ["2026-03-04 17:55:02", 4],
+        ["2026-03-05 08:01:00", 20],
+      ],
+      { elastic: true },
+    );
+    const names = await page
+      .locator("#chart-pane .chart-name")
+      .evaluateAll((n) => n.map((e) => e.textContent));
+    expect(names).toEqual(["2026-03-04", "2026-03-05"]);
+  });
+
+  test("a text column still names the parts", async ({ page }) => {
+    await chartOf(page, [{ name: "level", sqlType: "text" }], [["warn"], ["warn"], ["info"]], {
+      elastic: true,
+    });
+    await expect(page.locator("#chart-pane .chart-ring")).toBeVisible();
+    await expect(page.locator("#chart-pane .chart-title")).toHaveText("Rows by level");
+  });
+
+  test("a boolean column names the parts too", async ({ page }) => {
+    await chartOf(
+      page,
+      [{ name: "acknowledged", sqlType: "boolean" }],
+      [[true], [true], [false]],
+      { elastic: true },
+    );
+    await expect(page.locator("#chart-pane .chart-title")).toHaveText("Rows by acknowledged");
+    expect(await legend(page)).toEqual([
+      { name: "1", value: "2", share: "67%" },
+      { name: "0", value: "1", share: "33%" },
+    ]);
+  });
+});
+
+// ------------------------------------------------------ the source strip (E7)
+
+/**
+ * Stage 40 §4.4, the second half: the strip that configures the chart, and the
+ * one control in it that costs a query.
+ *
+ * The thing worth guarding hardest is the **gate**. A grouped re-run wraps the
+ * user's statement in a derived table, and Elasticsearch SQL cannot read from
+ * one when the enclosing query aggregates it — so on that engine the control
+ * must be absent rather than present and refused by the server. A capability,
+ * never a check on the engine's name.
+ */
+
+const SALES: unknown[][] = [
+  ["PT", "10.00"],
+  ["PT", "20.00"],
+  ["IE", "6.00"],
+];
+const SALES_COLS = [{ name: "country" }, { name: "amount", sqlType: "DECIMAL(12,2)" }];
+
+test("Group by and Measure redraw the rows in hand, without asking the server", async ({
+  page,
+}) => {
+  await chartOf(page, SALES_COLS, SALES);
+  const before = (await calls(page)).filter((c) => c.cmd === "run_script").length;
+
+  // Count, rather than the sum the column types picked on their own.
+  await page.selectOption("#chart-source .chart-measure", "count");
+  await expect(page.locator("#chart-pane .chart-title")).toHaveText("Rows by country");
+  // Two groups and a count: a donut, because a count divides a whole into parts.
+  await expect(page.locator("#chart-pane .chart-ring")).toBeVisible();
+  expect(await legend(page)).toEqual([
+    { name: "PT", value: "2", share: "67%" },
+    { name: "IE", value: "1", share: "33%" },
+  ]);
+
+  // An average is never part of a whole, so it is never a ring.
+  await page.selectOption("#chart-source .chart-measure", "avg:amount");
+  await expect(page.locator("#chart-pane .chart-title")).toHaveText("Average amount by country");
+  await expect(page.locator("#chart-pane .chart-ring")).toHaveCount(0);
+  const values = await page
+    .locator("#chart-pane .chart-val")
+    .evaluateAll((n) => n.map((e) => e.textContent));
+  // 30/2 and 6/1 — the mean of the rows in the group, not the sum.
+  expect(values).toEqual(["15", "6"]);
+
+  expect(
+    (await calls(page)).filter((c) => c.cmd === "run_script").length,
+    "changing the chart's controls ran a query",
+  ).toBe(before);
+});
+
+/**
+ * **The statement is shown before it runs, and Cancel sends nothing.**
+ *
+ * This is the only place in the app where SQL nobody typed goes to a server,
+ * so the rule `showGenerated` obeys for a `DROP` applies here too.
+ */
+test("asking the server shows the statement first, and Cancel sends nothing", async ({ page }) => {
+  await chartOf(page, SALES_COLS, SALES);
+  const before = (await calls(page)).filter((c) => c.cmd === "run_script").length;
+
+  await page.click("#chart-src-server");
+  const sql = page.locator("dialog.ask .chart-sql");
+  await expect(sql).toBeVisible();
+  const text = (await sql.textContent()) ?? "";
+  // The user's own statement, wrapped — not parsed and not rewritten.
+  expect(text).toContain("FROM (\nSELECT 1\n) AS `chart_source`");
+  expect(text).toContain("SELECT `country`, SUM(`amount`)");
+  expect(text).toContain("GROUP BY 1");
+  // One more than the cap it asks for, which is how "there were more" is known.
+  expect(text).toContain("LIMIT 51");
+
+  await page.locator("dialog.ask menu button", { hasText: "Cancel" }).click();
+  await expect(page.locator("dialog.ask")).toHaveCount(0);
+  expect(
+    (await calls(page)).filter((c) => c.cmd === "run_script").length,
+    "Cancel ran the statement anyway",
+  ).toBe(before);
+  await expect(page.locator("#chart-src-rows")).toHaveAttribute("aria-pressed", "true");
+});
+
+/**
+ * **A grouped answer is charted, and it does not replace the grid.**
+ *
+ * It is the Chart view's own question, kept beside the result exactly as Stage
+ * 35 keeps a diagnosis — putting it in `tab.result` would swap the table out
+ * from under somebody who only wanted to look at a picture.
+ */
+test("a grouped answer is charted and the result itself is untouched", async ({ page }) => {
+  await connect(page, {
+    statement_at_cursor: () => ({ sql: "SELECT country, amount FROM sales", start: 0 }),
+    run_script: (args: Record<string, unknown>) =>
+      String(args.sql).includes("chart_source")
+        ? rowsResult([{ name: "country" }, { name: "n", sqlType: "INT" }], [
+            ["PT", 900],
+            ["IE", 100],
+          ])
+        : rowsResult(SALES_COLS, SALES, { truncated: true }),
+  });
+  await page.locator(".cm-content").click();
+  await page.keyboard.type("SELECT 1");
+  await page.keyboard.press("Control+Enter");
+  await expect(page.locator("#grid tbody tr[data-row]")).toHaveCount(3);
+  await page.click("#res-view-chart");
+
+  await page.selectOption("#chart-source .chart-measure", "count");
+  await page.click("#chart-src-server");
+  await page.locator("dialog.ask menu button", { hasText: /^Run$/ }).click();
+
+  await expect(page.locator("#chart-src-server")).toHaveAttribute("aria-pressed", "true");
+  // The server's numbers, not the three rows in hand.
+  expect(await legend(page)).toEqual([
+    { name: "PT", value: "900", share: "90%" },
+    { name: "IE", value: "100", share: "10%" },
+  ]);
+  // And it says what it sent.
+  await expect(page.locator("#chart-source .chart-ran")).toContainText("chart_source");
+  // The sample warning is gone, because this is no longer a chart of a sample.
+  await expect(page.locator("#chart-pane .chart-note")).toHaveCount(0);
+
+  // The grid still holds the user's own three rows.
+  await page.click("#res-view-results");
+  await expect(page.locator("#grid tbody tr[data-row]")).toHaveCount(3);
+
+  // And "These rows" goes back without asking anything.
+  await page.click("#res-view-chart");
+  const ran = (await calls(page)).filter((c) => c.cmd === "run_script").length;
+  await page.click("#chart-src-rows");
+  await expect(page.locator("#chart-src-rows")).toHaveAttribute("aria-pressed", "true");
+  expect(await legend(page)).toEqual([
+    { name: "PT", value: "2", share: "67%" },
+    { name: "IE", value: "1", share: "33%" },
+  ]);
+  expect((await calls(page)).filter((c) => c.cmd === "run_script").length).toBe(ran);
+});
+
+/**
+ * **Elasticsearch gets the chart and not the re-run, and is told why.**
+ *
+ * Its own SQL limitations page supports a sub-select only where it flattens
+ * into one `SELECT`; an outer `GROUP BY` is the case it names as unsupported.
+ * So the control is absent rather than present and refused — the Stage 11 rule,
+ * read from `derivedTables` and never from the engine's name.
+ */
+test("Elasticsearch charts the rows but is not offered the grouped re-run", async ({ page }) => {
+  await chartOf(page, [{ name: "level", sqlType: "keyword" }], [["warn"], ["warn"], ["info"]], {
+    elastic: true,
+  });
+
+  // The chart is there.
+  await expect(page.locator("#chart-pane .chart-ring")).toBeVisible();
+  // So are the controls that cost nothing.
+  await expect(page.locator("#chart-source .chart-by")).toBeVisible();
+  await expect(page.locator("#chart-source .chart-measure")).toBeVisible();
+  // The one that would ask the server is not.
+  await expect(page.locator("#chart-src-server")).toHaveCount(0);
+  // The sentence says what the *feature* needs, and does not name the engine:
+  // the gate is a capability, so a message about "Elasticsearch" would be a
+  // claim that goes stale the moment a third engine arrives.
+  await expect(page.locator("#chart-source .chart-src-no")).toContainText(
+    "This engine cannot group a result after the fact",
+  );
+  await expect(page.locator("#chart-source .chart-src-no")).not.toContainText("lasticsearch");
+});
+
+/** And MySQL, the same fixture, does get it — so the gate is the capability. */
+test("MySQL is offered the grouped re-run on the same result", async ({ page }) => {
+  await chartOf(page, [{ name: "level" }], [["warn"], ["warn"], ["info"]]);
+  await expect(page.locator("#chart-src-server")).toBeVisible();
+  await expect(page.locator("#chart-source .chart-src-no")).toHaveCount(0);
+});
