@@ -53,6 +53,16 @@ export interface ConnectionEntry {
 export interface ConnectionHooks {
   onActivate: (entry: ConnectionEntry) => void;
   /**
+   * The live connection you are already on was clicked again.
+   *
+   * `activate` returns early on that click, so until Stage 40 it was the one
+   * button in the app that reliably did nothing. A connection and its table
+   * list are the same thought, so the app folds the schema pane away and back
+   * — but that is the app's decision, not the rail's, which is why this is a
+   * hook and not a `toggleSchema` call in here.
+   */
+  onReselect?: (entry: ConnectionEntry) => void;
+  /**
    * Awaited before the connection becomes the visible workspace, because
    * restoring its remembered tabs has to finish first — `setActiveConnection`
    * creates an empty tab for a workspace it finds empty, and would race it.
@@ -439,7 +449,12 @@ export class ConnectionManager {
             ? "Saved, not connected"
             : "Not connected") +
         (entry.profile.readOnly ? "\nRead-only — writes are refused" : "") +
-        (entry.saved ? "" : "\n(not saved — this connection is one-off)");
+        (entry.saved ? "" : "\n(not saved — this connection is one-off)") +
+        // Said only where it is true, which is also the only place it is
+        // discoverable: the behaviour belongs to the connection you are on.
+        (entry.connected && entry.profile.id === this.activeId
+          ? "\nClick again to show or hide the schema"
+          : "");
 
       // **Properties of the connection, stacked top-left** (Stage 34 §7).
       //
@@ -479,8 +494,15 @@ export class ConnectionManager {
         // A second click while the first is still in flight would open a
         // second connection to the same server.
         if (entry.busy) return;
-        if (entry.connected) this.activate(entry.profile.id);
-        else void this.connect(entry);
+        if (!entry.connected) {
+          void this.connect(entry);
+        } else if (entry.profile.id === this.activeId) {
+          // Already here. `activate` would return early, so this click used to
+          // be the one that did nothing at all.
+          this.hooks.onReselect?.(entry);
+        } else {
+          this.activate(entry.profile.id);
+        }
       };
       el.oncontextmenu = (e) => {
         e.preventDefault();

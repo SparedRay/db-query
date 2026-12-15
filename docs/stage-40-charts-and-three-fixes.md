@@ -120,12 +120,24 @@ Settled 2026-12-15, after a plan was drawn and reviewed.
 
 ### 4.1 The schema panel follows the connection
 
+Built. The rail reports the click through a new `onReselect` hook rather than
+calling `toggleSchema` itself — which connection you are on is the rail's
+business and what that means for the layout is the app's. The quiet bar is one
+CSS rule, `#app.schema-closed .rail-item.active::before`, because
+`.schema-closed` already lives on `#app` and the rail sits inside it: a toggle
+must not call `render()`, which is what would be needed to put the state on the
+button itself.
+
 | Click on | Now | Then |
 | --- | --- | --- |
 | Another live connection | switch to it | switch to it, **and show the panel** |
 | The active connection | nothing | **toggle the panel** |
 | An offline connection | connect | connect (unchanged) |
 | `Ctrl+B`, `#btn-schema` | toggle | toggle (unchanged) |
+
+Both of those stay: this is a second way in, not a replacement, and a window
+with no connection still needs the first one. The tooltip on a live, active
+connection says so, since that is the only row where it is true.
 
 Switching connections always shows the panel: asking to look at another server
 is asking to see what is on it, and the tree is per-connection. The rail's bar
@@ -212,7 +224,7 @@ it goes through the same checks as any other statement. A grouped re-run is a
 - [x] **E4 — Disconnecting asks at most once**, and never about an untitled
       buffer whose text outlives the drop — see the correction in §4.3 for the
       two cases where it does not.
-- [ ] **E5 — Clicking the active connection folds the panel**, and the rail
+- [x] **E5 — Clicking the active connection folds the panel**, and the rail
       says which state it is in without a second mark.
 - [ ] **E6 — A result can be charted** as drawn in §4.4, from the rows in hand.
 - [ ] **E7 — A chart can ask the server for its own numbers**, with the
@@ -234,6 +246,7 @@ neighbour.
 | `disconnect-tabs.spec.ts` | three untitled buffers and no dialog at all; the tabs still there afterwards |
 | `disconnect-tabs.spec.ts` | two unsaved files, one dialog, both named in it; *Save all* writing both; *Cancel* leaving the connection up and the backend never asked |
 | `disconnect-tabs.spec.ts` | deleting a connection listing its untitled buffer, and *Cancel* leaving the connection in the rail with its profile undeleted |
+| `schema-toggle.spec.ts` | the second click folding the pane and the third bringing it back; the bar shorter and fainter rather than gone; `Ctrl+B` and the rail describing one state; an offline row drawing no bar either way; a switch bringing the pane back |
 
 Every fix was falsified by copying the file aside and putting the defect back
 — never `git checkout`. `children[idx]` failed the drag test on *"the column to

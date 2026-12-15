@@ -3545,6 +3545,12 @@ conns = new ConnectionManager($("rail"), {
     // First, not last, so the repaints below land in the layout the user will
     // actually be looking at.
     collapseFullDock();
+    // **And the schema comes with it.** Asking to look at another server is
+    // asking to see what is on it, and the tree is per-connection: switching
+    // with the pane folded away would move the selection and change nothing
+    // anyone can see. The pane is also how `onReselect` below is discovered —
+    // a toggle you have never seen open is not a toggle.
+    toggleSchema(true);
     showTree(entry.profile.id);
     tabs.setActiveConnection(entry.profile.id);
     connected = entry.connected;
@@ -3552,6 +3558,10 @@ conns = new ConnectionManager($("rail"), {
     markActiveDb(tabs.active()?.activeDb ?? null);
     syncBusy();
   },
+  // Clicking the connection you are already on folds the schema away, and
+  // again brings it back. The rail says which it is: see `.schema-closed
+  // .rail-item.active::before` in the stylesheet.
+  onReselect: () => toggleSchema(!schemaOpen),
   onConnected: async (entry, info) => {
     renderDatabases(entry.profile.id, info.databases);
     connected = true;

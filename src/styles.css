@@ -1167,6 +1167,18 @@ li[aria-selected] .cm-completionIcon { color: var(--on-accent); }
    which connection you are looking at while it is down; the rail does not need
    to say it twice, and the once it did say it was misread. */
 .rail-item.offline.active::before { content: none; }
+/* **Stage 40: the same bar, saying less.** Clicking the connection you are
+   already on folds the schema pane away, so the rail has to distinguish "on
+   this one, looking at it" from "on this one, pane hidden". Shortening and
+   draining the mark it already has, rather than adding a second one: a new
+   shape would have to be learned, and this reads as the same statement made
+   more quietly.
+
+   `.schema-closed` lives on `#app`, which the rail is inside, so this needs no
+   re-render — the rail is painted from `render()` and a toggle must not call
+   it. An offline connection has no bar to shorten and is not meant to: whether
+   a pane is open is not a question about a server you are not on. */
+#app.schema-closed .rail-item.active::before { height: 11px; opacity: .45; }
 /* A one-off connection is marked, so "why is this gone tomorrow" has an answer. */
 /* --- Properties of a connection (Stage 34 §7) -----------------------------
 
