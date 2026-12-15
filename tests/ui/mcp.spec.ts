@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { calls, commandNames, editorText, fireEvent, installBackend, relaunch, schemaBackend, type Backend, visit } from "./harness";
+import { calls, commandNames, editorText, fireEvent, installBackend, relaunch, rowsResult, schemaBackend, type Backend, visit } from "./harness";
 
 /**
  * Queries arriving from an MCP client.
@@ -599,6 +599,17 @@ async function answered(page: Page, request: string) {
   return all[0].args.answer as {
     tabs?: Array<Record<string, unknown>>;
     tab?: Record<string, unknown> | null;
+    chart?: {
+      title: string;
+      form: string;
+      by: string;
+      of: string | null;
+      measure: string;
+      groups: Array<{ label: string; value: number; share: string }>;
+      folded: number;
+      truncated: boolean;
+      refused: string | null;
+    } | null;
     problem?: string | null;
   };
 }
@@ -778,4 +789,141 @@ test("W4 — a query can be put on a connection that is open but not on screen",
   await expect(page.locator("#script-tabs .stab.external")).toHaveCount(1);
   expect(await editorText(page)).toContain("FROM users");
   expect(await commandNames(page)).not.toContain("run_script");
+});
+
+// ------------------------------------------------------- W: chart_tab (Stage 40.2)
+
+/**
+ * `chart_tab` is the first tool that changes what the user is looking at
+ * without handing them text to read first. What makes that acceptable is the
+ * line every other tool here holds: **it runs nothing.** It arranges rows the
+ * user already asked for, in a view they can switch away from, and every
+ * figure it reports is one that is on their screen.
+ */
+const CHART_ROWS = [
+  ["delivered"],
+  ["delivered"],
+  ["delivered"],
+  ["in transit"],
+];
+
+async function withResult(page: Page) {
+  await connected(page, {
+    statement_at_cursor: () => ({ sql: "SELECT shipment_status FROM shipments", start: 0 }),
+    run_script: (args: Record<string, unknown>) =>
+      rowsResult([{ name: "shipment_status" }], CHART_ROWS, { sql: String(args.sql) }),
+  });
+  await page.locator(".cm-content").click();
+  await page.keyboard.type("SELECT 1");
+  await page.keyboard.press("Control+Enter");
+  await expect(page.locator("#grid tbody tr[data-row]")).toHaveCount(4);
+}
+
+test("W8 — chart_tab charts what is already there and reports the groups", async ({ page }) => {
+  await withResult(page);
+  const id = await activeTabId(page, "r-chart-1");
+
+  const before = (await calls(page)).filter((c) => c.cmd === "run_script").length;
+  await fireEvent(page, ASK, { request: "r-chart-2", kind: "chart", tabId: id });
+  const answer = await answered(page, "r-chart-2");
+
+  expect(answer.chart?.title).toBe("Rows by shipment_status");
+  expect(answer.chart?.form).toBe("donut");
+  expect(answer.chart?.measure).toBe("count");
+  expect(answer.chart?.groups).toEqual([
+    { label: "delivered", value: 3, share: "75.0%" },
+    { label: "in transit", value: 1, share: "25.0%" },
+  ]);
+
+  // It ran nothing. This is the whole of what makes the tool acceptable.
+  expect(
+    (await calls(page)).filter((c) => c.cmd === "run_script").length,
+    "chart_tab ran a query",
+  ).toBe(before);
+
+  // And the user can see what was done to their tab: the view switched, and
+  // the request is sitting in the controls they can change.
+  await expect(page.locator("#res-view-chart")).toHaveAttribute("aria-pressed", "true");
+  await expect(page.locator("#chart-live .chart-title")).toHaveText("Rows by shipment_status");
+});
+
+test("W9 — chart_tab takes a shape, and the request lands in the user's controls", async ({
+  page,
+}) => {
+  await withResult(page);
+  const id = await activeTabId(page, "r-chart-3");
+
+  await fireEvent(page, ASK, { request: "r-chart-4", kind: "chart", tabId: id, form: "bars" });
+  expect((await answered(page, "r-chart-4")).chart?.form).toBe("bars");
+  // Written into the strip, not applied invisibly: a chart configured from
+  // outside has to be one the user can account for and change.
+  await expect(page.locator("#chart-source .chart-form")).toHaveValue("bars");
+  await expect(page.locator("#chart-live .chart-ring")).toHaveCount(0);
+});
+
+/**
+ * **A refusal reaches the client as a sentence, not as a surprise.**
+ *
+ * Nine distinct values: a ring would need a ninth colour that nobody with a
+ * colour vision deficiency can tell from one of the eight. The tool draws bars
+ * and says why, rather than drawing a ring that lies or failing the call.
+ */
+test("W9.1 — a donut the palette cannot hold comes back refused, with the reason", async ({
+  page,
+}) => {
+  const nine = Array.from({ length: 9 }, (_, i) =>
+    Array.from({ length: i + 1 }, () => [`bucket-${i}`]),
+  ).flat();
+  await connected(page, {
+    statement_at_cursor: () => ({ sql: "SELECT bucket FROM t", start: 0 }),
+    run_script: (args: Record<string, unknown>) =>
+      rowsResult([{ name: "bucket" }], nine, { sql: String(args.sql) }),
+  });
+  await page.locator(".cm-content").click();
+  await page.keyboard.type("SELECT 1");
+  await page.keyboard.press("Control+Enter");
+  // Not a count: the grid is virtualised, so only the visible slice exists.
+  await expect(page.locator("#grid tbody tr[data-row]")).not.toHaveCount(0);
+  const id = await activeTabId(page, "r-chart-11");
+
+  await fireEvent(page, ASK, { request: "r-chart-12", kind: "chart", tabId: id, form: "donut" });
+  const answer = await answered(page, "r-chart-12");
+  expect(answer.chart?.form, "a ring was drawn over nine parts").toBe("bars");
+  expect(answer.chart?.refused).toContain("stops at 8 parts");
+  expect(answer.chart?.groups).toHaveLength(9);
+});
+
+test("W10 — chart_tab says why rather than guessing when it cannot chart", async ({ page }) => {
+  await connected(page, {
+    statement_at_cursor: () => ({ sql: "SELECT a, b FROM t", start: 0 }),
+    run_script: (args: Record<string, unknown>) =>
+      rowsResult(
+        [
+          { name: "a", sqlType: "INT" },
+          { name: "b", sqlType: "INT" },
+        ],
+        [[1, 2]],
+        { sql: String(args.sql) },
+      ),
+  });
+  await page.locator(".cm-content").click();
+  await page.keyboard.type("SELECT 1");
+  await page.keyboard.press("Control+Enter");
+  await expect(page.locator("#grid tbody tr[data-row]")).toHaveCount(1);
+  const id = await activeTabId(page, "r-chart-6");
+
+  await fireEvent(page, ASK, { request: "r-chart-7", kind: "chart", tabId: id });
+  const answer = await answered(page, "r-chart-7");
+  expect(answer.chart ?? null).toBeNull();
+  expect(answer.problem).toContain("all numbers");
+});
+
+test("W11 — chart_tab refuses a tab that is not open, and one with no run", async ({ page }) => {
+  await connected(page);
+  await fireEvent(page, ASK, { request: "r-chart-8", kind: "chart", tabId: "t-nope" });
+  expect((await answered(page, "r-chart-8")).problem).toContain("not open");
+
+  const id = await activeTabId(page, "r-chart-9");
+  await fireEvent(page, ASK, { request: "r-chart-10", kind: "chart", tabId: id });
+  expect((await answered(page, "r-chart-10")).problem).toContain("Nothing has been run");
 });

@@ -37,7 +37,7 @@ import { cellText } from "./grid";
 import { icon, type IconName } from "./icons";
 import { typeFamily, type TypeFamily } from "./coltype";
 import { donut, rankedBars, type Slice, type Slot, type BarRow } from "./charts";
-import type { ChartMeasure, ChartState, PinnedChart } from "./tabs";
+import type { ChartForm, ChartMeasure, ChartState, PinnedChart } from "./tabs";
 import { compact } from "./numbers";
 
 /** How many named slices the validated palette has. The ninth is `Other`. */
@@ -78,6 +78,15 @@ export type ChartPlan =
       groups: Group[];
       /** Groups past the cap, folded into one. */
       folded: number;
+      /**
+       * Why the shape that was asked for is not the shape that was drawn.
+       *
+       * `null` when nobody asked, or when what they asked for was given. A
+       * sentence rather than a flag, because a chart that quietly drew
+       * something other than what it was told to is the failure this exists
+       * to prevent.
+       */
+      refused: string | null;
     }
   | { form: "none"; why: string };
 
@@ -95,6 +104,8 @@ export interface ChartOptions {
   measure?: ChartMeasure | null;
   /** The numeric column a sum or an average is over. */
   of?: string | null;
+  /** The shape to draw. Absent or `auto` lets the column types decide. */
+  form?: ChartForm;
   /**
    * The rows are already one per group — column 0 names it, column 1 measures
    * it. What the server sends back from a grouped re-run, where the grouping
@@ -216,6 +227,53 @@ function toDay(label: string): string {
   return /^\d{4}-\d{2}-\d{2}./.test(label) ? label.slice(0, 10) : label;
 }
 
+/**
+ * Which shape to draw, and why it is not the one that was asked for.
+ *
+ * **`auto` is a heuristic; `donut` and `bars` are instructions.** The heuristic
+ * is a guess at what somebody wants to see — a count divides a whole into
+ * parts, a sum of a column down a handful of rows is usually a comparison, a
+ * time axis is always a sequence. A guess is the right default and the wrong
+ * law, so it can be overruled.
+ *
+ * Two things overrule the overrule, because they are not taste:
+ *
+ *   * **An average is never a ring.** Averages do not add up to anything, so a
+ *     ring of them would draw a whole that does not exist.
+ *   * **A ring stops at the palette's slots.** Past eight, a ninth slice needs
+ *     a generated hue that nobody with a colour vision deficiency can tell
+ *     from one of the eight.
+ *
+ * Bars are never refused: bars can draw anything a ring can, and more.
+ */
+function shapeOf(
+  want: ChartForm,
+  auto: "donut" | "bars",
+  ctx: { measure: ChartMeasure; of: string | null; groups: number },
+): { form: "donut" | "bars"; refused: string | null } {
+  if (want === "bars") return { form: "bars", refused: null };
+  if (want === "auto") return { form: auto, refused: null };
+
+  if (ctx.measure === "avg") {
+    return {
+      form: "bars",
+      refused:
+        "A donut cannot show an average: averages do not add up to a whole, so " +
+        "a ring of them would draw one that does not exist. Drawn as bars.",
+    };
+  }
+  if (ctx.groups > SLOTS) {
+    return {
+      form: "bars",
+      refused:
+        `A donut stops at ${SLOTS} parts and this has ${ctx.groups}. A ninth ` +
+        "colour would be one nobody with a colour vision deficiency can tell " +
+        "from one of the eight. Drawn as bars.",
+    };
+  }
+  return { form: "donut", refused: null };
+}
+
 /** Decide what to draw. Exported for the tests, which assert the table above. */
 export function planChart(src: ChartSource, opts: ChartOptions = {}): ChartPlan {
   if (src.columns.length === 0) return { form: "none", why: "This result has no columns." };
@@ -247,14 +305,19 @@ export function planChart(src: ChartSource, opts: ChartOptions = {}): ChartPlan 
         value: groups.slice(BARS).reduce((n, g) => n + g.value, 0),
       });
     }
+    const ofName = measure === "count" ? null : (opts.of ?? src.columns[1].name);
+    const shape = shapeOf(
+      opts.form ?? "auto",
+      // The same guess as below: a count divides a whole into parts, and a
+      // time axis is a sequence whatever it is measuring.
+      !ordered && measure === "count" && groups.length <= SLOTS ? "donut" : "bars",
+      { measure, of: ofName, groups: groups.length },
+    );
     return {
-      // The same rule as below, for the same reason: a count divides a whole
-      // into parts, a sum of a column does too, and **an average does not** —
-      // averages do not add up to anything, so a ring of them would be a
-      // picture of a quantity that does not exist.
-      form: !ordered && measure === "count" && groups.length <= SLOTS ? "donut" : "bars",
+      form: shape.form,
+      refused: shape.refused,
       by: opts.by ?? src.columns[0].name,
-      of: measure === "count" ? null : (opts.of ?? src.columns[1].name),
+      of: ofName,
       measure,
       ordered,
       groups: kept,
@@ -310,7 +373,15 @@ export function planChart(src: ChartSource, opts: ChartOptions = {}): ChartPlan 
   // the slot ceiling is a real limit on.
   const asBars = temporal || ofIndex >= 0 || groups.length > SLOTS;
   const ofName = ofIndex >= 0 ? (of?.name ?? null) : null;
-  const cap = asBars ? BARS : SLOTS;
+  const shape = shapeOf(opts.form ?? "auto", asBars ? "bars" : "donut", {
+    measure: ofName ? measure : "count",
+    of: ofName,
+    groups: groups.length,
+  });
+  // The cap follows the shape that will actually be drawn, not the guess: a
+  // ring asked for over nine groups is refused, and refused means bars, and
+  // bars hold more of them.
+  const cap = shape.form === "bars" ? BARS : SLOTS;
   const folded = Math.max(0, groups.length - cap);
   const kept = folded > 0 ? groups.slice(0, cap) : groups;
   if (folded > 0) {
@@ -321,7 +392,8 @@ export function planChart(src: ChartSource, opts: ChartOptions = {}): ChartPlan 
   }
 
   return {
-    form: asBars ? "bars" : "donut",
+    form: shape.form,
+    refused: shape.refused,
     by: by.name,
     of: ofName,
     measure: ofName ? measure : "count",
@@ -517,6 +589,9 @@ export function renderPlan(
       `${plan.folded} smaller group${plan.folded === 1 ? "" : "s"} are folded into Other.`,
     );
   }
+  // First, and in its own line: a chart that was told to be something else has
+  // to say so before it says anything about the numbers.
+  if (plan.refused) notes.unshift(plan.refused);
   if (notes.length) host.append(el("p", "chart-note", notes.join(" ")));
 }
 
@@ -592,6 +667,15 @@ export interface SourceStrip {
    * chose it or the column types did.
    */
   showing: { by: string; measure: ChartMeasure; of: string | null };
+  /**
+   * What the chart on screen actually is, as opposed to what was asked for.
+   *
+   * The select shows the *request* — `Auto` stays `Auto` even when the types
+   * chose bars — because a control that silently rewrote itself to the answer
+   * would make the question unaskable. The shape that came out is on the
+   * chart's own title, and a refusal is a line under it.
+   */
+  drawn: "donut" | "bars" | null;
   /**
    * Whether this connection's engine can answer a grouped re-run at all.
    *
@@ -678,7 +762,31 @@ export function paintSource(host: HTMLElement, s: SourceStrip | null) {
     s.onChange();
   };
 
-  host.append(field("Group by", by), field("Measure", measure));
+  // Third, and after the two that say *what* is charted, because this one is
+  // about how it looks and the other two are about what it means.
+  const form = document.createElement("select");
+  form.className = "chart-form";
+  for (const [value, label] of [
+    ["auto", s.drawn ? `Auto (${s.drawn === "donut" ? "donut" : "bars"})` : "Auto"],
+    ["donut", "Donut"],
+    ["bars", "Bars"],
+  ] as const) {
+    const node = document.createElement("option");
+    node.value = value;
+    node.textContent = label;
+    node.selected = value === s.state.form;
+    form.append(node);
+  }
+  form.title =
+    "Auto lets the column types choose. A donut is refused only where it would " +
+    "draw a whole that does not exist \u2014 an average, or more parts than the " +
+    "palette has colours \u2014 and the chart says so when that happens.";
+  form.onchange = () => {
+    s.state.form = form.value === "donut" ? "donut" : form.value === "bars" ? "bars" : "auto";
+    s.onChange();
+  };
+
+  host.append(field("Group by", by), field("Measure", measure), field("Chart", form));
 
   if (s.canGroup) {
     const seg = el("div", "seg chart-src");

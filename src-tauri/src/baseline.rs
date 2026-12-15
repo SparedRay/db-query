@@ -359,10 +359,19 @@ mod tests {
         dir
     }
 
+    /// A directory name no other test in this process can land on.
+    ///
+    /// The clock alone was not enough: `cargo test` runs these on several
+    /// threads, two of them can read the same nanosecond on a coarse clock,
+    /// and the loser then loads the winner's file. It failed about one run in
+    /// twenty, which is the worst frequency a test can have — often enough to
+    /// block a release, rare enough to look like something else.
     fn uuid() -> String {
+        static SEQ: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         format!(
-            "{}-{}",
+            "{}-{}-{}",
             std::process::id(),
+            SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap()

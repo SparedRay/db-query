@@ -265,6 +265,16 @@ let idSeq = 0;
 export type ChartMeasure = "count" | "sum" | "avg";
 
 /**
+ * Which shape to draw, when somebody has an opinion about it.
+ *
+ * `auto` is the column types deciding, which is what they do for everybody who
+ * never touches this. The other two are an instruction, honoured unless it
+ * would produce a picture that is not true — see `planChart`, which is the one
+ * place that may refuse and has to say so when it does.
+ */
+export type ChartForm = "auto" | "donut" | "bars";
+
+/**
  * The grouped re-run's answer, with the statement that produced it.
  *
  * Beside `result` rather than in it, for the reason Stage 35's diagnoses are:
@@ -306,6 +316,8 @@ export interface PinnedChart {
   by: string;
   of: string | null;
   measure: ChartMeasure;
+  /** The shape that was asked for, so a refresh redraws the same chart. */
+  form: ChartForm;
   /** What to draw. A plan needs no rows, which is why this is what is kept. */
   plan: Extract<ChartPlan, { form: "donut" | "bars" }>;
   /** How many rows went into it, for the line under the title. */
@@ -331,6 +343,8 @@ export interface ChartState {
   measure: ChartMeasure | null;
   /** The numeric column a sum or an average is over. */
   of: string | null;
+  /** The shape asked for. `auto` means the column types decide. */
+  form: ChartForm;
   grouped: GroupedChart | null;
   /**
    * The pin that *is* the chart this configuration would draw.
@@ -344,7 +358,7 @@ export interface ChartState {
 }
 
 export function emptyChartState(): ChartState {
-  return { by: null, measure: null, of: null, grouped: null, pinnedAs: null };
+  return { by: null, measure: null, of: null, form: "auto", grouped: null, pinnedAs: null };
 }
 
 export function emptyResultState() {

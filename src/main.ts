@@ -75,6 +75,7 @@ import {
   paintPins,
   paintSource,
   planChart,
+  planTitle as chartTitle,
   type SourceStrip,
 } from "./chartview";
 import { paintDiagnoses } from "./diagnose";
@@ -2705,11 +2706,14 @@ function showChart(tab: ScriptTab) {
     els.chartLive.replaceChildren();
     paintSource(
       els.chartSource,
-      sourceStrip(tab, outcome, statement, caps, {
-        by: pinned.by,
-        measure: pinned.measure,
-        of: pinned.of,
-      }),
+      sourceStrip(
+        tab,
+        outcome,
+        statement,
+        caps,
+        { by: pinned.by, measure: pinned.measure, of: pinned.of },
+        pinned.plan.form,
+      ),
     );
     return;
   }
@@ -2728,6 +2732,7 @@ function showChart(tab: ScriptTab) {
           by: grouped.by,
           of: grouped.of,
           measure: grouped.measure,
+          form: tab.chart.form,
           preAggregated: true,
           onShowResults,
           onPin,
@@ -2736,6 +2741,7 @@ function showChart(tab: ScriptTab) {
           by: tab.chart.by,
           of: tab.chart.of,
           measure: tab.chart.measure,
+          form: tab.chart.form,
           onShowResults,
           onPin,
         },
@@ -2751,7 +2757,10 @@ function showChart(tab: ScriptTab) {
         }
       : { by: plan.by, measure: plan.measure, of: plan.of };
 
-  paintSource(els.chartSource, sourceStrip(tab, outcome, statement, caps, showing));
+  paintSource(
+    els.chartSource,
+    sourceStrip(tab, outcome, statement, caps, showing, plan.form === "none" ? null : plan.form),
+  );
 }
 
 /**
@@ -2767,12 +2776,14 @@ function sourceStrip(
   statement: StatementResult | undefined,
   caps: Capabilities | null,
   showing: { by: string; measure: ChartMeasure; of: string | null },
+  drawn: "donut" | "bars" | null,
 ): SourceStrip {
   // **The strip always offers the result's own columns**, even while a grouped
   // answer is on screen: what you can group by is a fact about the query that
   // ran, not about the two columns the server sent back from the last grouping.
   return {
     showing,
+    drawn,
     columns: outcome.columns,
     state: tab.chart,
     canGroup: (caps?.derivedTables ?? false) && !!statement,
@@ -2828,8 +2839,14 @@ function pinChart(tab: ScriptTab, statementSql: string) {
     ? { columns: grouped.columns, rows: grouped.rows, truncated: grouped.truncated }
     : { columns: outcome.columns, rows: outcome.rows, truncated: outcome.truncated };
   const opts = grouped
-    ? { by: grouped.by, of: grouped.of, measure: grouped.measure, preAggregated: true }
-    : { by: tab.chart.by, of: tab.chart.of, measure: tab.chart.measure };
+    ? {
+        by: grouped.by,
+        of: grouped.of,
+        measure: grouped.measure,
+        form: tab.chart.form,
+        preAggregated: true,
+      }
+    : { by: tab.chart.by, of: tab.chart.of, measure: tab.chart.measure, form: tab.chart.form };
   const plan = planChart(src, opts);
   if (plan.form === "none") return;
 
@@ -2849,6 +2866,10 @@ function pinChart(tab: ScriptTab, statementSql: string) {
     by: plan.by,
     of: plan.of,
     measure: plan.measure,
+    // The shape that was *asked for*, not the one drawn: a refresh must make
+    // the same request again, and get refused again for the same reason, or a
+    // pin would quietly change shape the day its data crossed a threshold.
+    form: tab.chart.form,
     plan,
     rows: src.rows.length,
     truncated: src.truncated,
@@ -2896,7 +2917,13 @@ async function refreshPin(tab: ScriptTab, id: string) {
       : out.rows;
     const plan = planChart(
       { columns: out.columns, rows, truncated: out.truncated },
-      { by: pin.by, of: pin.of, measure: pin.measure, preAggregated: pin.preAggregated },
+      {
+        by: pin.by,
+        of: pin.of,
+        measure: pin.measure,
+        form: pin.form,
+        preAggregated: pin.preAggregated,
+      },
     );
     if (plan.form === "none") {
       // The columns moved under it. Said rather than swallowed, and the chart
@@ -5929,6 +5956,10 @@ void listen<McpAskWorkspace>(MCP_ASK_WORKSPACE_EVENT, (event) => {
       answer({ tabs: openTabsForMcp() });
       return;
     }
+    if (ask.kind === "chart") {
+      answer(chartTabForMcp(ask));
+      return;
+    }
     answer(tabResultForMcp(ask.tabId, ask.maxRows));
   } catch (e) {
     // A thrown error here would leave the client waiting out its timeout for
@@ -5936,6 +5967,89 @@ void listen<McpAskWorkspace>(MCP_ASK_WORKSPACE_EVENT, (event) => {
     answer({ problem: `db-query could not answer: ${String(e)}` });
   }
 });
+
+/**
+ * Chart one tab's result on a client's behalf, and say what was drawn.
+ *
+ * **It runs nothing.** The rows are the ones the user already asked for; this
+ * arranges them into a picture and switches that tab to the view that shows
+ * it. The same line `put_query` draws, for the same reason — an agent does not
+ * get to decide that a query against somebody's database is worth running.
+ *
+ * It writes to `tab.chart` exactly as the strip does, so what a client asked
+ * for is afterwards sitting in the controls the user can see and change. A
+ * configuration applied invisibly would be a chart nobody could account for.
+ */
+function chartTabForMcp(ask: {
+  tabId: string;
+  by?: string;
+  measure?: string;
+  of?: string;
+  form?: string;
+}): McpWorkspaceAnswer {
+  const tab = tabs.all().find((t) => t.id === ask.tabId && t.kind === "sql");
+  if (!tab) return { problem: "That tab is not open. Call list_tabs for what is." };
+  if (!tab.result) return { problem: "Nothing has been run in that tab yet." };
+
+  const sets = resultSets(tab.result);
+  const index = sets.includes(tab.activeResultIndex) ? tab.activeResultIndex : sets[0];
+  const outcome = index === undefined ? undefined : tab.result.statements[index]?.outcome;
+  if (!outcome || outcome.type !== "rows") {
+    return { problem: "That tab's run returned no result set to chart." };
+  }
+
+  // Only what was named. Leaving the rest alone is what makes a half-specified
+  // request behave like a user who set one control and not the others.
+  if (ask.by !== undefined) tab.chart.by = ask.by;
+  if (ask.measure !== undefined) {
+    tab.chart.measure = ask.measure === "sum" ? "sum" : ask.measure === "avg" ? "avg" : "count";
+    tab.chart.of = ask.measure === "count" ? null : (ask.of ?? tab.chart.of);
+  } else if (ask.of !== undefined) {
+    tab.chart.of = ask.of;
+  }
+  if (ask.form !== undefined) {
+    tab.chart.form = ask.form === "donut" ? "donut" : ask.form === "bars" ? "bars" : "auto";
+  }
+  // A chart configured from outside is a different chart, so it stops being
+  // whatever pin was standing in for the live one.
+  tab.chart.grouped = null;
+  tab.chart.pinnedAs = null;
+  tab.activeResultIndex = index;
+
+  const plan = planChart(
+    { columns: outcome.columns, rows: outcome.rows, truncated: outcome.truncated },
+    { by: tab.chart.by, of: tab.chart.of, measure: tab.chart.measure, form: tab.chart.form },
+  );
+  if (plan.form === "none") return { problem: plan.why };
+
+  // The view follows, so the user sees what was asked for rather than finding
+  // it later. Only for the tab in front of them: switching somebody's screen
+  // to a background tab would be a different and worse thing to do.
+  tab.outputView = "chart";
+  if (isFocused(tab)) {
+    showResults(tab);
+    results.relayout();
+  }
+
+  const total = plan.groups.reduce((n, g) => n + Math.max(0, g.value), 0);
+  return {
+    chart: {
+      title: chartTitle(plan),
+      form: plan.form,
+      by: plan.by,
+      of: plan.of,
+      measure: plan.measure,
+      groups: plan.groups.map((g) => ({
+        label: g.label,
+        value: g.value,
+        share: total > 0 ? `${((g.value / total) * 100).toFixed(1)}%` : "0%",
+      })),
+      folded: plan.folded,
+      truncated: outcome.truncated,
+      refused: plan.refused,
+    },
+  };
+}
 
 /** Every open tab, with enough for a client to choose one. */
 function openTabsForMcp(): McpTabInfo[] {

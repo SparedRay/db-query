@@ -846,3 +846,101 @@ test("the chart's controls carry a glyph and a hideable word", async ({ page }) 
   await expect(controls.nth(0).locator("svg")).toBeVisible();
   await expect(controls.nth(0).locator(".btn-label")).toBeHidden();
 });
+
+// --------------------------------------------------------- asking for a shape
+
+/**
+ * **`Auto` is a heuristic; `Donut` and `Bars` are instructions.**
+ *
+ * The heuristic guesses what somebody wants to see. A guess is the right
+ * default and the wrong law, so it can be overruled — and the two things that
+ * overrule the overrule are not taste, which is what these tests pin.
+ */
+test("asking for a donut gets a donut where the types chose bars", async ({ page }) => {
+  await chartOf(page, [{ name: "region" }, { name: "cost", sqlType: "INT" }], [
+    ["emea", 40],
+    ["emea", 2],
+    ["apac", 7],
+  ]);
+  // The types sum the numeric column, and a sum is drawn as bars.
+  await expect(page.locator("#chart-live .chart-title")).toHaveText("Sum of cost by region");
+  await expect(page.locator("#chart-live .chart-ring")).toHaveCount(0);
+  // The select says which way Auto went, so the question stays askable.
+  await expect(page.locator("#chart-source .chart-form")).toHaveValue("auto");
+  await expect(page.locator("#chart-source .chart-form option:checked")).toHaveText("Auto (bars)");
+
+  await page.selectOption("#chart-source .chart-form", "donut");
+  await expect(page.locator("#chart-live .chart-ring")).toBeVisible();
+  // A sum of a column IS part-to-whole, so nothing is refused.
+  await expect(page.locator("#chart-live .chart-note")).toHaveCount(0);
+  expect(await legend(page)).toEqual([
+    { name: "emea", value: "42", share: "86%" },
+    { name: "apac", value: "7", share: "14%" },
+  ]);
+
+  // And Bars takes it back, on a result the types would have drawn as a ring.
+  await page.selectOption("#chart-source .chart-measure", "count");
+  await page.selectOption("#chart-source .chart-form", "bars");
+  await expect(page.locator("#chart-live .chart-ring")).toHaveCount(0);
+  await expect(page.locator("#chart-live .chart-row")).toHaveCount(2);
+});
+
+/**
+ * **An average is never a ring, however it is asked for.** Averages do not add
+ * up to anything, so a ring of them draws a whole that does not exist — and
+ * the chart says why rather than quietly drawing something else.
+ */
+test("a donut of an average is refused, in words", async ({ page }) => {
+  await chartOf(page, [{ name: "region" }, { name: "cost", sqlType: "INT" }], [
+    ["emea", 40],
+    ["emea", 2],
+    ["apac", 7],
+  ]);
+  await page.selectOption("#chart-source .chart-measure", "avg:cost");
+  await page.selectOption("#chart-source .chart-form", "donut");
+
+  await expect(page.locator("#chart-live .chart-ring")).toHaveCount(0);
+  await expect(page.locator("#chart-live .chart-note")).toContainText(
+    "averages do not add up to a whole",
+  );
+  // The control still says what was asked for: a request that rewrote itself
+  // to the answer could not be asked a second time.
+  await expect(page.locator("#chart-source .chart-form")).toHaveValue("donut");
+});
+
+/** And a ring stops at the palette's slots, for the reason the palette has. */
+test("a donut of more parts than there are colours is refused", async ({ page }) => {
+  const rows = Array.from({ length: 9 }, (_, i) =>
+    Array.from({ length: i + 1 }, () => [`k${i}`]),
+  ).flat();
+  await chartOf(page, [{ name: "bucket" }], rows);
+  await page.selectOption("#chart-source .chart-form", "donut");
+
+  await expect(page.locator("#chart-live .chart-ring")).toHaveCount(0);
+  await expect(page.locator("#chart-live .chart-note")).toContainText("stops at 8 parts");
+  // Refused means bars, and bars hold more groups than a ring would have.
+  await expect(page.locator("#chart-live .chart-row")).toHaveCount(9);
+});
+
+/** A pin keeps the shape that was asked for, not the one that came out. */
+test("a pinned chart refreshes into the shape it was asked for", async ({ page }) => {
+  let rows: unknown[][] = [["a"], ["a"], ["b"]];
+  await connect(page, {
+    statement_at_cursor: () => ({ sql: "SELECT bucket FROM t", start: 0 }),
+    run_script: (args: Record<string, unknown>) =>
+      rowsResult([{ name: "bucket" }], rows, { sql: String(args.sql) }),
+  });
+  await page.locator(".cm-content").click();
+  await page.keyboard.type("SELECT 1");
+  await page.keyboard.press("Control+Enter");
+  await page.click("#res-view-chart");
+  await page.selectOption("#chart-source .chart-form", "bars");
+  await page.locator("#chart-live .chart-pin-btn").click();
+  await expect(pins(page).first().locator(".chart-row")).toHaveCount(2);
+
+  // More data, same request: still bars, because Bars is what it was told.
+  rows = [["a"], ["b"], ["c"], ["d"]];
+  await pins(page).first().locator("button", { hasText: "Refresh" }).click();
+  await expect(pins(page).first().locator(".chart-row")).toHaveCount(4);
+  await expect(pins(page).first().locator(".chart-ring")).toHaveCount(0);
+});

@@ -633,6 +633,70 @@ this repository's earlier commits, and a public repository's history is public.
 Changing that means rewriting it, which is a decision about the published
 repository rather than a change to the working tree.
 
+### 8.7 Asking for a shape, and letting an agent ask
+
+Two questions from use, with one answer each.
+
+**"What defines which chart type each gets?"** The rule in §4.4, and until now
+it was the *only* rule. Auto still is: a count divides a whole into parts, a
+sum beside a label is usually a comparison, a time axis is always a sequence.
+
+**"What if I want something specific?"** You could not say so. *Source* changes
+where the numbers come from and never how they are drawn, and there was no
+other control. The strip now has a third: **Chart** — *Auto*, *Donut*, *Bars*.
+Auto names the shape it chose (`Auto (bars)`) so the question stays askable.
+
+The heuristic is a guess at what somebody wants to see, which is the right
+default and the wrong law. Two things still overrule the overrule, because they
+are not taste:
+
+| Refused | Because |
+| --- | --- |
+| a donut of an **average** | averages do not add up to anything, so a ring of them draws a whole that does not exist |
+| a donut of **more than eight parts** | a ninth colour is one nobody with a colour vision deficiency can tell from one of the eight |
+
+Bars are never refused — bars draw everything a ring can, and more. A refusal
+is **a sentence on the chart**, and the control keeps saying what was asked
+for: a request that rewrote itself to the answer could not be asked twice.
+
+That also corrected §4.4's rule, which had been stricter than its own argument.
+The argument was about averages; it was being applied to sums as well. A sum of
+revenue by region *is* part-to-whole, and `Donut` will now draw it.
+
+**"Is MCP updated so agents can set up charts?"** It was not — the server had
+eight tools and none of them knew the Chart view existed. It has nine now.
+
+`chart_tab` takes a tab id, optionally `by`, `measure`, `of` and `form`, and
+returns what was drawn: the title, the shape, the groups with their values and
+shares, what was folded, whether the rows were truncated, and the refusal if
+there was one.
+
+**It runs nothing**, which is the line every tool on this server holds and the
+reason it is allowed to change what the user is looking at at all. It arranges
+rows they already asked for, in a view they can switch away from, and every
+figure it reports is one on their screen. An agent that wants the proportions
+of a whole table writes the `GROUP BY` into the SQL it hands to `put_query`,
+and the user runs it. This server does not get to decide that a query against
+somebody's database is worth running.
+
+The request is written into `tab.chart` — the same place the strip writes — so
+afterwards it is sitting in controls the user can see and change. A
+configuration applied invisibly would be a chart nobody could account for.
+`TOOL_NAMES` went from eight to nine, which is a test that has to be edited by
+hand on purpose: the advertised surface of a server other people's agents talk
+to does not grow by accident.
+
+#### One thing found on the way
+
+`baseline.rs`'s test temp directory was named from the process id and the
+clock. `cargo test` runs on several threads, two can read the same nanosecond
+on a coarse clock, and the loser then loads the winner's file. It failed about
+one run in twenty — the worst frequency a test can have, often enough to block
+a release and rare enough to look like something else. Now seeded with an
+atomic counter as well. Twenty-three consecutive runs since; the one failure
+observed before that was not captured by name, so this is a cause fixed rather
+than a suite proved clean.
+
 ## 9. Still open
 
 **A re-run forgets the widths**, by design: `tab.colWidths.clear()` runs on
@@ -663,6 +727,11 @@ them, so comparing a chart from one tab with a chart from another means
 rebuilding one of them. Per tab is right for the gesture that was asked for —
 edit this query, chart it again, compare — and anything wider is a decision
 about where a pin lives rather than a missing line.
+
+**A chart cannot be asked for by an agent beyond the rows in hand.**
+`chart_tab` charts what a tab holds. Grouping the whole table from an agent
+means `put_query` with a `GROUP BY` and a person pressing Run — deliberately,
+but it does mean two steps where the app itself has one.
 
 **Nothing refreshes every pin at once.** Each has its own Refresh. A pin is a
 query, so "refresh all" is *n* queries from one click, which is worth asking

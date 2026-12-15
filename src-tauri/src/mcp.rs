@@ -389,6 +389,28 @@ pub struct ReadTabArgs {
     pub max_rows: Option<usize>,
 }
 
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct ChartTabArgs {
+    /// Which tab, by the id `list_tabs` gives.
+    pub tab_id: String,
+    /// The column whose values name the parts. Omit to let the column types
+    /// choose, which is what the app does for a user who sets nothing.
+    #[serde(default)]
+    pub by: Option<String>,
+    /// `count` (rows per group), `sum` or `avg`. Omit for the app's own rule:
+    /// a sum when there is a numeric column beside the label, else a count.
+    #[serde(default)]
+    pub measure: Option<String>,
+    /// The numeric column a `sum` or `avg` is over. Required for those.
+    #[serde(default)]
+    pub of: Option<String>,
+    /// `auto` (default), `donut` or `bars`. A donut is refused — and the
+    /// answer says why — for an average, or for more parts than the palette
+    /// has colours.
+    #[serde(default)]
+    pub form: Option<String>,
+}
+
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Connections {
@@ -481,13 +503,14 @@ struct Placed {
 }
 
 /// What the tools are called, in the order they are advertised.
-pub const TOOL_NAMES: [&str; 8] = [
+pub const TOOL_NAMES: [&str; 9] = [
     "list_connections",
     "list_databases",
     "list_tables",
     "describe_table",
     "list_tabs",
     "read_tab",
+    "chart_tab",
     "put_query",
     "put_notes",
 ];
@@ -582,6 +605,26 @@ pub enum WorkspaceQuestion {
         /// How many rows the client will accept, already clamped.
         max_rows: usize,
     },
+    /// Configure one tab's Chart view and report what it drew.
+    ///
+    /// **Configures; never runs.** The window charts the rows the tab already
+    /// holds — the same rule `put_query` obeys, and the reason this server has
+    /// never sent a statement to anybody's database.
+    Chart {
+        tab_id: String,
+        /// Column to group by. Absent lets the column types choose.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        by: Option<String>,
+        /// `count`, `sum` or `avg`. Absent lets the column types choose.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        measure: Option<String>,
+        /// The numeric column a sum or an average is over.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        of: Option<String>,
+        /// `auto`, `donut` or `bars`.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        form: Option<String>,
+    },
 }
 
 /// The payload of [`ASK_WORKSPACE_EVENT`].
@@ -655,6 +698,42 @@ pub struct TabResult {
     pub error: Option<String>,
 }
 
+/// One part of a chart, as the window drew it.
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChartGroup {
+    pub label: String,
+    pub value: f64,
+    /// Already formatted, so a client reads the same figure the user sees.
+    pub share: String,
+}
+
+/// What the window drew, so a client can read the answer it asked for rather
+/// than asking for the rows back and working it out a second way.
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChartDrawn {
+    /// `Rows by status`, as it appears above the chart.
+    pub title: String,
+    /// `donut` or `bars` — what was drawn, not what was asked for.
+    pub form: String,
+    pub by: String,
+    #[serde(default)]
+    pub of: Option<String>,
+    pub measure: String,
+    #[serde(default)]
+    pub groups: Vec<ChartGroup>,
+    /// Groups past the chart's cap, folded into one.
+    #[serde(default)]
+    pub folded: usize,
+    /// The rows behind it were cut off by the row limit.
+    #[serde(default)]
+    pub truncated: bool,
+    /// Why the shape asked for is not the shape drawn.
+    #[serde(default)]
+    pub refused: Option<String>,
+}
+
 /// What the window answered.
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -663,6 +742,8 @@ pub struct WorkspaceAnswer {
     pub tabs: Vec<TabInfo>,
     #[serde(default)]
     pub tab: Option<TabResult>,
+    #[serde(default)]
+    pub chart: Option<ChartDrawn>,
     /// Set when the window could not answer at all.
     #[serde(default)]
     pub problem: Option<String>,
@@ -1181,6 +1262,85 @@ impl<R: Runtime> Tools<R> {
                    and this server cannot run it."
                 .to_string(),
         })
+    }
+
+    /// Chart a tab's result, and say what was drawn.
+    ///
+    /// The one tool here that *changes* what the user is looking at without
+    /// putting text in front of them to read first. What makes that acceptable
+    /// is the same thing that makes `put_query` acceptable: it runs nothing.
+    /// It arranges rows the user already asked for into a picture, in a view
+    /// they can switch away from, and every number it reports is one that is
+    /// on their screen.
+    ///
+    /// An agent that wants the proportions of a whole table writes the
+    /// `GROUP BY` into the SQL it hands to `put_query`, and the user runs it.
+    /// This server does not get to decide that a query is worth running.
+    #[tool(
+        description = "Chart the result already in a db-query editor tab, and return what was \
+                       drawn: the groups, their values and their shares. Runs NOTHING — it \
+                       charts rows the user has already run, and switches that tab to its \
+                       Chart view. Pick the column to group by and the measure, or omit both \
+                       and the column types choose. `form` may ask for a donut or bars; a \
+                       donut is refused, with the reason in the answer, for an average or for \
+                       more parts than the palette has colours. To chart a whole table rather \
+                       than the rows that came back, put a GROUP BY in the SQL you hand to \
+                       put_query and let the user run it."
+    )]
+    async fn chart_tab(
+        &self,
+        Parameters(args): Parameters<ChartTabArgs>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let tab_id = args.tab_id.trim().to_string();
+        if tab_id.is_empty() {
+            return Err(ErrorData::invalid_params(
+                "Which tab? Call list_tabs for the ids.".to_string(),
+                None,
+            ));
+        }
+        // Checked here rather than in the window, so a typo comes back as a
+        // parameter error naming the three words instead of a chart that
+        // quietly counted when it was asked to average.
+        if let Some(m) = args.measure.as_deref() {
+            if !matches!(m, "count" | "sum" | "avg") {
+                return Err(ErrorData::invalid_params(
+                    format!("`measure` is count, sum or avg — not {m:?}."),
+                    None,
+                ));
+            }
+            if matches!(m, "sum" | "avg") && args.of.is_none() {
+                return Err(ErrorData::invalid_params(
+                    format!("`measure` {m:?} needs `of`: which numeric column to {m}."),
+                    None,
+                ));
+            }
+        }
+        if let Some(f) = args.form.as_deref() {
+            if !matches!(f, "auto" | "donut" | "bars") {
+                return Err(ErrorData::invalid_params(
+                    format!("`form` is auto, donut or bars — not {f:?}."),
+                    None,
+                ));
+            }
+        }
+
+        let answer = self
+            .ask_workspace(WorkspaceQuestion::Chart {
+                tab_id,
+                by: args.by.clone(),
+                measure: args.measure.clone(),
+                of: args.of.clone(),
+                form: args.form.clone(),
+            })
+            .await?;
+
+        let chart = answer.chart.ok_or_else(|| {
+            ErrorData::invalid_request(
+                "That tab has nothing to chart. Call list_tabs for one with a result.".to_string(),
+                None,
+            )
+        })?;
+        structured(&chart)
     }
 
     /// Write what tables mean into the user's dictionary — **into the editor**,

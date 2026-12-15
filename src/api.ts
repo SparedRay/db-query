@@ -1054,7 +1054,36 @@ export const MCP_ASK_WORKSPACE_EVENT = "mcp://ask-workspace";
 /** What is being asked. Mirrors `mcp::WorkspaceQuestion`. */
 export type McpAskWorkspace =
   | { request: string; kind: "tabs" }
-  | { request: string; kind: "tab"; tabId: string; maxRows: number };
+  | { request: string; kind: "tab"; tabId: string; maxRows: number }
+  | {
+      request: string;
+      kind: "chart";
+      tabId: string;
+      by?: string;
+      measure?: string;
+      of?: string;
+      form?: string;
+    };
+
+/** One part of a chart, as this window drew it. Mirrors `mcp::ChartGroup`. */
+export interface McpChartGroup {
+  label: string;
+  value: number;
+  share: string;
+}
+
+/** What the Chart view drew. Mirrors `mcp::ChartDrawn`. */
+export interface McpChartDrawn {
+  title: string;
+  form: string;
+  by: string;
+  of: string | null;
+  measure: string;
+  groups: McpChartGroup[];
+  folded: number;
+  truncated: boolean;
+  refused: string | null;
+}
 
 /** One open tab, as this window describes it. Mirrors `mcp::TabInfo`. */
 export interface McpTabInfo {
@@ -1094,6 +1123,7 @@ export interface McpTabResult {
 export interface McpWorkspaceAnswer {
   tabs?: McpTabInfo[];
   tab?: McpTabResult | null;
+  chart?: McpChartDrawn | null;
   problem?: string | null;
 }
 
