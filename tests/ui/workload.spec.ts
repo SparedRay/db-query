@@ -196,7 +196,10 @@ test("79 hours reads as hours, and 108 billion rows as a short number", async ({
   // 285,820.11 seconds. Printed in full it is unreadable in an 86px column.
   // 79h 23m 40s, and the minutes round rather than truncate — so 24.
   await expect(first).toContainText("79h 24m");
-  await expect(first).toContainText("108.41 B");
+  // Three significant figures since `numbers.ts`: the fourth and fifth digits
+  // of a count this size are noise in an 86px column, and one rule now serves
+  // this panel and Diagnosis both.
+  await expect(first).toContainText("108 B");
   await expect(first).toContainText("2,599 : 1");
 });
 

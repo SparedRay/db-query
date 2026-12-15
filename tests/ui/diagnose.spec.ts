@@ -195,7 +195,8 @@ test("the estimate and the actual sit together, and a bad estimate is marked", a
   // 50 estimated, 118,944 actual: 2,379× out, which is the finding itself.
   const rows = page.locator("#diagnosis-pane .diag-node").first().locator(".diag-rows");
   await expect(rows).toContainText("50");
-  await expect(rows).toContainText("119k");
+  // `119 K`, not `119k`: one `compact` for the whole app since `numbers.ts`.
+  await expect(rows).toContainText("119 K");
   await expect(rows.locator(".diag-actual.bad")).toHaveCount(1);
 });
 

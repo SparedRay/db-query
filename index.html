@@ -44,8 +44,11 @@
         <button id="btn-workload" class="rail-cog" type="button"
                 title="Where the server's time goes" aria-pressed="false"
                 aria-controls="wl-pane"></button>
-        <button id="btn-schema" class="rail-cog" type="button"
-                title="Show or hide the schema (Ctrl+B)" aria-pressed="true"></button>
+        <!-- Stage 40. The schema's own rail button is gone: clicking the
+             connection you are on toggles the pane, and the bar beside that
+             connection already says which state it is in. Two controls for one
+             piece of state, one of which had to be kept in step with the
+             other, where the state is visible either way. `Ctrl+B` stays. -->
         <!-- Stage 23. `Ctrl+Shift+B` rather than `Ctrl+B`: that one has
              toggled the schema since Stage 12, so this takes the modifier
              instead of the letter. -->
@@ -311,7 +314,13 @@
                    redraw the rows in hand; Source is the separate question of
                    which rows, and the only control here that costs a query. -->
               <div id="chart-source" class="chart-source" hidden></div>
-              <div id="chart-body" class="chart-body"></div>
+              <!-- One scrolling region holding the live chart and the pinned
+                   ones, so a comparison scrolls as one thing rather than as
+                   two panes that can be scrolled out of step. -->
+              <div id="chart-body" class="chart-body">
+                <div id="chart-live" class="chart-live"></div>
+                <div id="chart-pins" class="chart-pins" hidden></div>
+              </div>
             </div>
             <!-- Two rows. The note used to sit between the status chips and the
                  buttons, which left it a few characters wide: the chips wrapped

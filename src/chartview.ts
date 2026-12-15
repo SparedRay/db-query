@@ -36,7 +36,8 @@ import type { CellValue, ColumnMeta } from "./api";
 import { cellText } from "./grid";
 import { typeFamily, type TypeFamily } from "./coltype";
 import { donut, rankedBars, type Slice, type Slot, type BarRow } from "./charts";
-import type { ChartMeasure, ChartState } from "./tabs";
+import type { ChartMeasure, ChartState, PinnedChart } from "./tabs";
+import { compact } from "./numbers";
 
 /** How many named slices the validated palette has. The ninth is `Other`. */
 const SLOTS = 8;
@@ -329,25 +330,6 @@ export function planChart(src: ChartSource, opts: ChartOptions = {}): ChartPlan 
   };
 }
 
-/**
- * A figure for a chart.
- *
- * Not `workload.ts`'s `compact` nor `diagnose.ts`'s — both round to an integer
- * and both assume a count, and this one sums an arbitrary numeric column, so
- * it has to keep a negative sign and two decimal places of money. (That those
- * two exist and disagree with each other is noted in the stage doc; unifying
- * them would change two panels that are not this one.)
- */
-export function figure(n: number): string {
-  if (!Number.isFinite(n)) return "—";
-  const size = Math.abs(n);
-  if (size >= 1e9) return `${(n / 1e9).toFixed(2)} B`;
-  if (size >= 1e6) return `${(n / 1e6).toFixed(2)} M`;
-  if (size >= 1e4) return Math.round(n).toLocaleString("en-US");
-  if (Number.isInteger(n)) return n.toLocaleString("en-US");
-  return n.toLocaleString("en-US", { maximumFractionDigits: 2 });
-}
-
 function share(value: number, total: number): string {
   if (!(total > 0)) return "0%";
   const pct = (value / total) * 100;
@@ -357,7 +339,7 @@ function share(value: number, total: number): string {
 }
 
 /** What the chart is of, as a sentence fragment: `Rows by status`. */
-function heading(plan: Extract<ChartPlan, { form: "donut" | "bars" }>): string {
+export function planTitle(plan: Extract<ChartPlan, { form: "donut" | "bars" }>): string {
   const what =
     !plan.of || plan.measure === "count"
       ? "Rows"
@@ -385,7 +367,12 @@ function el(tag: string, cls: string, text?: string): HTMLElement {
 export function paintChart(
   host: HTMLElement,
   src: ChartSource | null,
-  opts: ChartOptions & { message?: string; onShowResults: () => void },
+  opts: ChartOptions & {
+    message?: string;
+    onShowResults: () => void;
+    /** Offered on the chart's own head when there is something to pin. */
+    onPin?: () => void;
+  },
 ): ChartPlan {
   host.replaceChildren();
 
@@ -405,24 +392,66 @@ export function paintChart(
     return plan;
   }
 
+  const rows = `${src.rows.length.toLocaleString("en-US")} row${src.rows.length === 1 ? "" : "s"}`;
+  renderPlan(host, plan, {
+    sub: `${rows} \u00b7 ${groupCount(plan)}`,
+    truncated: src.truncated,
+    onPin: opts.onPin,
+  });
+  // Handed back so the strip above can show what the chart is *actually*
+  // doing, which is not the same as what anybody chose: with nothing chosen
+  // the column types decide, and the controls still have to say so.
+  return plan;
+}
+
+/** `5 groups`, with the folded tail not counted as one of them. */
+function groupCount(plan: Extract<ChartPlan, { form: "donut" | "bars" }>): string {
+  const n = plan.groups.length - (plan.folded > 0 ? 1 : 0);
+  return `${n} group${n === 1 ? "" : "s"}`;
+}
+
+/**
+ * Draw a plan. **No rows needed** — which is the whole reason this is separate
+ * from `paintChart`.
+ *
+ * A pinned chart keeps its plan and not the rows behind it: the rows belong to
+ * a result that may be long gone, they are the expensive half by orders of
+ * magnitude, and nothing about redrawing a chart needs them. Everything a pin
+ * does — redraw, retitle, refresh — happens here or produces a new plan.
+ */
+export function renderPlan(
+  host: HTMLElement,
+  plan: Extract<ChartPlan, { form: "donut" | "bars" }>,
+  opts: {
+    sub?: string;
+    truncated?: boolean;
+    onPin?: () => void;
+    /** Controls for this chart's own head — a pin's Refresh and Remove. */
+    actions?: HTMLElement[];
+  },
+) {
   const total = plan.groups.reduce((n, g) => n + Math.max(0, g.value), 0);
+
   const head = el("div", "chart-head");
-  head.append(el("h3", "chart-title", heading(plan)));
-  head.append(
-    el(
-      "span",
-      "chart-sub",
-      `${src.rows.length.toLocaleString("en-US")} row${src.rows.length === 1 ? "" : "s"} · ` +
-        `${plan.groups.length - (plan.folded > 0 ? 1 : 0)} group${plan.groups.length === 1 ? "" : "s"}`,
-    ),
-  );
+  head.append(el("h3", "chart-title", planTitle(plan)));
+  if (opts.sub !== undefined) head.append(el("span", "chart-sub", opts.sub));
+  for (const a of opts.actions ?? []) head.append(a);
+  if (opts.onPin) {
+    const pin = el("button", "mini chart-pin-btn", "Pin") as HTMLButtonElement;
+    pin.type = "button";
+    pin.title =
+      "Keep this chart on screen while you build another, so the two can be " +
+      "compared. A pinned chart does not change when the query does.";
+    pin.onclick = opts.onPin;
+    head.append(pin);
+  }
   host.append(head);
 
   if (plan.form === "donut") {
     const slices: Slice[] = plan.groups.map((g, i) => ({
       label: g.label,
       value: g.value,
-      text: figure(g.value),
+      text: compact(g.value),
       share: share(g.value, total),
       // Fixed order, never cycled. A donut is only drawn when every group fits
       // in a slot — past that the plan is bars — so there is no ninth hue to
@@ -431,17 +460,17 @@ export function paintChart(
     }));
     host.append(
       donut(slices, {
-        centre: figure(total),
+        centre: compact(total),
         centreNote: plan.of ?? "rows",
-        label: `${heading(plan)}: ${slices.map((s) => `${s.label} ${s.share}`).join(", ")}`,
+        label: `${planTitle(plan)}: ${slices.map((s) => `${s.label} ${s.share}`).join(", ")}`,
       }),
     );
   } else {
     const rows: BarRow[] = plan.groups.map((g) => ({
       label: g.label,
       value: g.value,
-      text: figure(g.value),
-      title: `${g.label} — ${figure(g.value)} (${share(g.value, total)})`,
+      text: compact(g.value),
+      title: `${g.label} \u2014 ${compact(g.value)} (${share(g.value, total)})`,
     }));
     // One hue and no lead row: nothing in this chart is "the finding", so
     // draining all but one bar would be emphasis with nothing to emphasise.
@@ -449,13 +478,13 @@ export function paintChart(
   }
 
   const notes: string[] = [];
-  if (src.truncated) {
+  if (opts.truncated) {
     notes.push(
-      opts.preAggregated
-        ? "The grouped answer was itself cut off by the row limit, so there are " +
-          "more groups than these."
-        : "This result was truncated by the row limit, so these are the proportions " +
-          "of the rows that came back — not of the whole table.",
+      plan.measure !== "count" || plan.of
+        ? "The rows behind this were cut off by the row limit, so it describes " +
+          "what came back rather than the whole table."
+        : "This was drawn from a truncated result, so these are the proportions " +
+          "of the rows that came back \u2014 not of the whole table.",
     );
   }
   if (plan.folded > 0) {
@@ -464,11 +493,8 @@ export function paintChart(
     );
   }
   if (notes.length) host.append(el("p", "chart-note", notes.join(" ")));
-  // Handed back so the strip above can show what the chart is *actually*
-  // doing, which is not the same as what anybody chose: with nothing chosen
-  // the column types decide, and the controls still have to say so.
-  return plan;
 }
+
 
 // --------------------------------------------------------- the grouped re-run
 
@@ -668,4 +694,76 @@ export function paintSource(host: HTMLElement, s: SourceStrip | null) {
     ran.title = grouped.sql;
     host.append(ran);
   }
+}
+
+// ---------------------------------------------------------------- pinned charts
+
+export interface PinHandlers {
+  onRefresh: (id: string) => void;
+  onRemove: (id: string) => void;
+}
+
+/** `14:22` — when a pin last ran, so a stale one can say that it is. */
+function clock(at: number): string {
+  const d = new Date(at);
+  return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+}
+
+/**
+ * The kept charts, under the live one.
+ *
+ * **Under, and newest first.** The live chart is where the work is happening
+ * and must not move as pins accumulate; the pin you just made is the one you
+ * are comparing against, so it sits closest to it.
+ *
+ * Each card says what produced it. Two charts of the same shape from different
+ * queries carry the same title — `Rows by status` twice — so the statement is
+ * the only thing that tells them apart, and it goes on the card rather than in
+ * a tooltip.
+ */
+export function paintPins(host: HTMLElement, pins: PinnedChart[], h: PinHandlers) {
+  host.replaceChildren();
+  host.hidden = pins.length === 0;
+  if (!pins.length) return;
+
+  for (const pin of pins) {
+    const card = el("div", "chart-pin");
+
+    const refresh = el("button", "mini", pin.busy ? "Refreshing…" : "Refresh") as HTMLButtonElement;
+    refresh.type = "button";
+    refresh.disabled = pin.busy;
+    refresh.title =
+      "Run this chart's own statement again and redraw it. The chart stays as " +
+      "it is — only its numbers change.";
+    refresh.onclick = () => h.onRefresh(pin.id);
+
+    const remove = el("button", "mini", "Remove") as HTMLButtonElement;
+    remove.type = "button";
+    remove.title = "Stop keeping this chart.";
+    remove.onclick = () => h.onRemove(pin.id);
+
+    renderPlan(card, pin.plan, {
+      sub:
+        `${pin.rows.toLocaleString("en-US")} row${pin.rows === 1 ? "" : "s"} · ` +
+        `${pin.preAggregated ? "from the server" : "these rows"} · ${clock(pin.at)}`,
+      truncated: pin.truncated,
+      actions: [refresh, remove],
+    });
+
+    // The statement, on the card. Not a paraphrase and not only a tooltip:
+    // this is what tells two pins with the same title apart.
+    const sql = el("code", "chart-pin-sql", oneLine(pin.sql));
+    sql.title = pin.sql;
+    card.append(sql);
+
+    if (pin.error) card.append(el("p", "chart-pin-error", pin.error));
+
+    host.append(card);
+  }
+}
+
+/** A statement on one line, for a card that is a list rather than a reader. */
+function oneLine(sql: string): string {
+  const t = sql.replace(/\s+/g, " ").trim();
+  return t.length > 120 ? `${t.slice(0, 120)}…` : t;
 }

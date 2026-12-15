@@ -16,6 +16,7 @@ import type {
   SkippedStatement,
   StatementDiagnosis,
 } from "./api";
+import { compact } from "./numbers";
 
 /** What the view needs from the app around it. */
 export interface DiagnoseDeps {
@@ -425,15 +426,6 @@ export function duration(ms: number): string {
   if (ms < 1) return "<1 ms";
   if (ms < 1000) return `${Math.round(ms)} ms`;
   return `${(ms / 1000).toFixed(ms < 10_000 ? 1 : 0)} s`;
-}
-
-/** `1204117` → `1.2M`. Thousands separators below ten thousand. */
-export function compact(n: number): string {
-  const v = Math.round(n);
-  if (v < 10_000) return v.toLocaleString("en-US");
-  if (v < 1_000_000) return `${(v / 1000).toFixed(v < 100_000 ? 1 : 0)}k`;
-  if (v < 1_000_000_000) return `${(v / 1_000_000).toFixed(v < 100_000_000 ? 1 : 0)}M`;
-  return `${(v / 1_000_000_000).toFixed(1)}B`;
 }
 
 function chip(text: string, tone = ""): HTMLElement {

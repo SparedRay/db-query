@@ -176,7 +176,7 @@ button itself.
 | Another live connection | switch to it | switch to it, **and show the panel** |
 | The active connection | nothing | **toggle the panel** |
 | An offline connection | connect | connect (unchanged) |
-| `Ctrl+B`, `#btn-schema` | toggle | toggle (unchanged) |
+| `Ctrl+B`, the rail's own cog | toggle | toggle (the cog went in §8.3) |
 
 Both of those stay: this is a second way in, not a replacement, and a window
 with no connection still needs the first one. The tooltip on a live, active
@@ -416,7 +416,7 @@ the biggest.
 - [x] **E6 — A result can be charted** as drawn in §4.4, from the rows in hand.
 - [x] **E7 — A chart can ask the server for its own numbers**, with the
       statement shown first.
-- [ ] **E8 — Confirmed by use** on Windows against a real database.
+- [x] **E8 — Confirmed by use** on Windows against a real database (2026-12-15).
 
 ## 6. Tests
 
@@ -449,6 +449,11 @@ neighbour.
 | `chart-view.spec.ts` | the generated statement shown before it runs, wrapping the user's own SQL, asking for one row more than its cap; *Cancel* sending nothing |
 | `chart-view.spec.ts` | a grouped answer charted from the server's numbers, the sample warning gone, the grid still holding the user's own rows, and *These rows* going back without a query |
 | `chart-view.spec.ts` | Elasticsearch offered the chart and the two free controls but **not** the re-run, with a sentence that does not name it; MySQL offered it on the identical result |
+| `chart-view.spec.ts` | the grouped re-run in the log, with its row saying the statement was generated rather than hunting the buffer for it |
+| `chart-view.spec.ts` | a pin surviving a different query run in the same tab, still carrying its old question and its old numbers — the §8.4 requirement, stated as a test |
+| `chart-view.spec.ts` | pins stacking under the live chart, which does not move; Remove taking one away |
+| `chart-view.spec.ts` | Refresh re-running the pin's own statement, changing its numbers and not its chart, and landing in the log |
+| `chart-view.spec.ts` | a refresh whose columns moved saying so on the card and keeping the chart it had |
 | `disconnect-tabs.spec.ts` | three untitled buffers and no dialog at all; the tabs still there afterwards |
 | `disconnect-tabs.spec.ts` | two unsaved files, one dialog, both named in it; *Save all* writing both; *Cancel* leaving the connection up and the backend never asked |
 | `disconnect-tabs.spec.ts` | deleting a connection listing its untitled buffer, and *Cancel* leaving the connection in the rail with its profile undeleted |
@@ -471,7 +476,14 @@ a control it cannot use; `LIMIT 50` instead of 51 failed the generated-SQL
 assertion; and running without waiting for the dialog failed on *"Cancel ran
 the statement anyway"*. The Elasticsearch charts were falsified by taking that
 engine's type names out of `coltype.ts`, which failed two of its five tests and
-none of MySQL's. The Chart view was
+none of MySQL's.
+
+§8's work was falsified the same way. Clearing `chartPins` on a run failed the
+survival test on *"Expected: 1, Received: 0"* — and the first attempt at that
+falsification, adding the field to `emptyResultState`, **passed**, because the
+run path does not call it. That is worth recording: the test guards the
+behaviour, not the mechanism, and only the second attempt proved it. Dropping
+the `pushRun` from a pin's refresh failed the log assertion. The Chart view was
 falsified four ways: taking the gap out of a slice failed on the dash sum; a
 ninth slot failed the bars test on its count; dropping the string branch from
 `asNumber` failed the `DECIMAL` sum; and leaving the strip's `onSelect` without
@@ -479,7 +491,82 @@ its redraw left the chart titled *Rows by country* while the first tab was
 selected. In each case the other tests stayed green, which is what says
 the guards are independent rather than one assertion wearing four names.
 
-## 7. Still open
+## 8. After use
+
+Confirmed working on Windows against a real database, which closed E8. Four
+things came out of that, three of them already written down here as open.
+
+### 8.1 One `compact`, with one rule
+
+`src/numbers.ts`. It existed twice — `workload.ts` and `diagnose.ts` — and the
+two disagreed: `1.2 K` against `1.2k`, `108.41 B` against `108B`, one keeping
+decimals below ten thousand and the other rounding them away. Neither copy was
+wrong on its own, which is how that survives.
+
+The rule now is **three significant figures above ten thousand**, unit spaced
+and capitalised, everything below printed in full with separators. Three rather
+than the two decimal places the dock used, because these are counts of rows a
+server walked — `108,410,167,913` — and the fourth and fifth digits are noise
+in an 86px column. Two panels changed on purpose: `108.41 B` is now `108 B`,
+`119k` is now `119 K`. The Chart view's own `figure` is gone with them.
+
+### 8.2 A generated statement is in the log
+
+The grouped re-run and a pin's refresh are both `pushRun`, like everything
+else. A log that showed only the statements somebody typed would be a log you
+cannot trust to be complete, which is the one thing Sequence is for.
+
+`SequenceRun.generated` is new, and it is set only where the statement really
+is ours. Its offsets point into text that was never in the buffer, so a reveal
+has to say what it is — *"the Chart view generated this statement; it was never
+in this tab"* — rather than go looking and report it missing, which would send
+somebody through their own undo history for a statement they never wrote. A
+pin of *these rows* re-runs the user's own SQL, so that one is not marked and
+reveals normally.
+
+### 8.3 The schema's rail button is gone
+
+Two controls for one piece of state, one of which had to be kept in step with
+the other, where the state is visible either way: the connection's own bar says
+whether the pane is open, and clicking that connection toggles it. `Ctrl+B`
+stays, and `toggleSchema` no longer has anything to tell.
+
+The one case that lost something: a window with **no connection** has the
+keyboard and nothing else, because there is no live rail item to click. Judged
+acceptable — with no connection the pane holds an empty tree — but it is the
+cost, and it is written down rather than discovered later.
+
+### 8.4 Pinned charts
+
+> *"create a chart to see a data, then pin and create another so we can see one
+> on top of the other for comparisons … sometimes we need to change the query
+> but that does not mean change the chart"*
+
+That last clause is the whole design. The second chart in a comparison is
+nearly always the first query with something altered, so a pin that followed
+the tab's result would vanish at the exact moment it was wanted. `chartPins`
+therefore sits on the tab **outside `emptyResultState`** — the one piece of
+chart state that does, and the asymmetry is the point: the live chart's
+configuration belongs to the current result, a pin does not.
+
+**A pin keeps its plan, not its rows.** The rows belong to a result the next
+run replaces, they are the expensive half by orders of magnitude, and redrawing
+a chart needs none of them. What it keeps instead is the statement that
+produced them, which is what lets it go and get them again. `renderPlan` was
+split out of `paintChart` for exactly this: a plan draws with no source at all.
+
+| On a pin | |
+| --- | --- |
+| **Refresh** | runs the pin's own statement again, with the pin's own group-by and measure — an update, not a new chart wearing an old one's place. Reproduces the original run: auto-LIMIT for a pin of these rows, off for a grouped one, whose statement carries its own. |
+| **Remove** | stops keeping it. |
+| the statement | printed on the card. Two pins of the same shape from different queries carry the same title — `Rows by status` twice — so this is the only thing that tells them apart. |
+| a failed refresh | says so on the card **and keeps the chart it had**. A pin that silently emptied because the columns moved would be worse than one that says its query stopped answering the same question. |
+
+Pins stack under the live chart, newest first: the live chart is where the work
+is and must not move as pins accumulate, and the pin just made is the one being
+compared against it.
+
+## 9. Still open
 
 **A re-run forgets the widths**, by design: `tab.colWidths.clear()` runs on
 every execution because the next result may not have the same columns. Worth
@@ -491,12 +578,6 @@ sharper, and still not acted on: a width someone typed into *Set width…* is th
 clearest statement of intent in the pane, and it is the one thing a re-run of
 the same query throws away.
 
-**The grouped re-run is not in Sequence.** A statement went to the server and
-the log does not show it. Stage 35's diagnoses are not logged either, and the
-strip prints the statement it sent, so nothing is hidden — but "every statement
-this app sends is in the log" would be the better rule, and it is not true
-today.
-
 **Elasticsearch has no grouped re-run.** The chart works there in full; only
 the re-run is gated, for the reason in D-6. The way to give it one is to
 compose the grouped query from the original statement's `FROM` tail rather than
@@ -504,18 +585,20 @@ wrapping it — which is *more* reliable on that engine than on MySQL, because
 its SQL has no joins and no CTEs to get wrong. Not built, because it is a second
 code path for the same feature and nothing has asked for it yet.
 
-**`compact` exists twice and the two disagree.** `workload.ts` prints
-`1.2 K` and `1.2 M`; `diagnose.ts` prints `1.2k` and `1.2M`, and rounds. The
-same number is formatted two ways in two panels of one app. The Chart view
-needed neither — it sums an arbitrary numeric column, so it has to keep a
-negative sign and two decimal places — so it has its own `figure`, and the
-duplication is left where it was rather than unified in a stage that is not
-about it.
-
 **The corner cell has no menu.** Right-clicking the select-everything corner
 does nothing, where *Fit every column* would be the obvious thing for it to
 offer. Left out deliberately: the plan put the menu on a column header, and the
 corner wants a *Reset every column* beside it to be worth having, which is a
 decision rather than a line.
+
+**A pin cannot be compared across tabs.** Pins belong to the tab that made
+them, so comparing a chart from one tab with a chart from another means
+rebuilding one of them. Per tab is right for the gesture that was asked for —
+edit this query, chart it again, compare — and anything wider is a decision
+about where a pin lives rather than a missing line.
+
+**Nothing refreshes every pin at once.** Each has its own Refresh. A pin is a
+query, so "refresh all" is *n* queries from one click, which is worth asking
+for rather than assuming.
 
 The four questions this stage opened with are answered in §3.

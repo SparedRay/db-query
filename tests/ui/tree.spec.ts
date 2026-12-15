@@ -402,24 +402,25 @@ test("the rail names the engine it is actually connected to", async ({ page }) =
  * the zero-width track the schema had just vacated. The pane collapsed and
  * took the editor with it. So what is asserted is where the *editor* ends up.
  */
-test("the rail button collapses the schema and gives the width to the editor", async ({
-  page,
-}) => {
+test("collapsing the schema gives the width to the editor", async ({ page }) => {
   await connect(page);
   await openDatabase(page);
 
   const before = (await page.locator("#main").boundingBox())!.width;
   await expect(page.locator("#sidebar")).toBeVisible();
 
-  await page.click("#btn-schema");
+  // Stage 40: the standalone button is gone. `Ctrl+B` and the connection you
+  // are already on are the two ways in, and `schema-toggle.spec.ts` holds the
+  // second. What this test is about is the *layout*, either way.
+  await page.keyboard.press("Control+b");
 
   await expect(page.locator("#sidebar")).toBeHidden();
   await expect(page.locator("#vsplit")).toBeHidden();
   const after = (await page.locator("#main").boundingBox())!.width;
   expect(after).toBeGreaterThan(before + 200);
-  // The rail itself stays: it is how you get the pane back.
-  await expect(page.locator("#btn-schema")).toBeVisible();
-  await expect(page.locator("#btn-schema")).toHaveAttribute("aria-pressed", "false");
+  // The rail stays, carrying the state on the connection's own bar.
+  await expect(page.locator(".rail-item.active")).toBeVisible();
+  await expect(page.locator("#app")).toHaveClass(/schema-closed/);
 });
 
 /** Collapsing is not a reset: the width you dragged to is still yours. */
@@ -431,8 +432,8 @@ test("reopening restores the width the splitter was dragged to", async ({ page }
   const dragged = (await page.locator("#sidebar").boundingBox())!.width;
   expect(Math.round(dragged)).toBe(410);
 
-  await page.click("#btn-schema");
-  await page.click("#btn-schema");
+  await page.keyboard.press("Control+b");
+  await page.keyboard.press("Control+b");
 
   const back = (await page.locator("#sidebar").boundingBox())!.width;
   expect(Math.round(back)).toBe(410);
@@ -445,8 +446,8 @@ test("the tree comes back as it was left", async ({ page }) => {
   await openGroup(page, "Views");
   await expect(page.locator('.node.table:has-text("user_totals")')).toBeVisible();
 
-  await page.click("#btn-schema");
-  await page.click("#btn-schema");
+  await page.keyboard.press("Control+b");
+  await page.keyboard.press("Control+b");
 
   // Views is not open by default, so seeing it open is the tree's own state
   // surviving rather than the tree having been rebuilt from scratch.

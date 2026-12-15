@@ -9,8 +9,11 @@ import { CONN_INFO, MYSQL_CAPS, connect, installBackend, schemaBackend, visit } 
  * already active. It now folds the schema pane away and back, and the rail
  * bar it already draws says which of the two states you are in.
  *
- * `#btn-schema` and `Ctrl+B` are untouched. This is a second way in, not a
- * replacement, and a window with no connection still needs the first one.
+ * `Ctrl+B` is untouched, and is now the *only* other way in: the standalone
+ * rail button went with it, because two controls for one piece of state had to
+ * be kept in step with each other where the state is visible either way. A
+ * window with no connection has the keyboard and nothing else, which is the
+ * one case that lost something.
  */
 
 test.beforeEach(async ({ page }) => {
@@ -106,7 +109,7 @@ test("the keyboard and the rail agree about the pane", async ({ page }) => {
   // The rail brings back what the keyboard put away.
   await page.locator(".rail-item").first().click();
   expect(await open(page)).toBe(true);
-  expect(await page.locator("#btn-schema").getAttribute("aria-pressed")).toBe("true");
+  expect((await bar(page))!.opacity).toBe(1);
 });
 
 /**

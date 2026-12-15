@@ -58,6 +58,7 @@ import {
   rankedBars,
   segmentedBar,
 } from "./charts";
+import { compact } from "./numbers";
 
 export interface WorkloadDeps {
   /** Elements, resolved by the caller so this module owns no lookups. */
@@ -182,15 +183,6 @@ export function duration(secs: number): string {
   }
   if (secs >= 1) return `${secs.toFixed(1)} s`;
   return `${(secs * 1000).toFixed(0)} ms`;
-}
-
-/** Big counts, short. 108,410,167,913 is unreadable in a 104px column. */
-export function compact(n: number): string {
-  if (n >= 1e12) return `${(n / 1e12).toFixed(2)} T`;
-  if (n >= 1e9) return `${(n / 1e9).toFixed(2)} B`;
-  if (n >= 1e6) return `${(n / 1e6).toFixed(1)} M`;
-  if (n >= 1e4) return `${(n / 1e3).toFixed(1)} K`;
-  return n.toLocaleString();
 }
 
 /** Rows read per row returned. `null` means nothing was returned. */

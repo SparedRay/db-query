@@ -15,6 +15,7 @@ import type {
 import { createEditorState, STARTER_DOC } from "./editor";
 import { icon, type IconName } from "./icons";
 import { emptySelection, type GridSelection } from "./grid";
+import type { ChartPlan } from "./chartview";
 import { emptyLog, type SeqFilter, type SequenceLog } from "./sequence";
 
 /**
@@ -89,6 +90,14 @@ export interface ScriptTab {
    * by — the same reason `colWidths` is cleared there.
    */
   chart: ChartState;
+  /**
+   * Charts kept for comparison (Stage 40.1).
+   *
+   * Outside `emptyResultState` on purpose — see `PinnedChart`. Changing the
+   * query is how the second chart gets made, so a run that cleared these would
+   * destroy the comparison at the exact moment it was being set up.
+   */
+  chartPins: PinnedChart[];
   /**
    * What the run in flight was called, while `busy` — null otherwise.
    *
@@ -271,6 +280,43 @@ export interface GroupedChart {
   by: string;
   of: string | null;
   measure: ChartMeasure;
+}
+
+/**
+ * A chart kept on screen while another is built beside it (Stage 40.1).
+ *
+ * **It holds its plan, not its rows.** The rows belong to a result that may be
+ * gone by the time anybody looks at the pin, they are the expensive half by
+ * orders of magnitude, and redrawing a chart needs none of them. What it keeps
+ * instead is the statement that produced them, so it can go and get them again.
+ *
+ * **It is not part of `emptyResultState`**, and that is the whole point: the
+ * next run clears the live chart's configuration, because the next result may
+ * not have the same columns — but a pin is a finding somebody chose to keep,
+ * and editing the query is how you produce the thing to compare it against.
+ */
+export interface PinnedChart {
+  id: string;
+  /** Exactly what to send to refresh it. */
+  sql: string;
+  /** `sql` already returns one row per group, so refreshing only redraws. */
+  preAggregated: boolean;
+  /** Whether the run that made it went through the app's auto-LIMIT. */
+  autoLimit: boolean;
+  by: string;
+  of: string | null;
+  measure: ChartMeasure;
+  /** What to draw. A plan needs no rows, which is why this is what is kept. */
+  plan: Extract<ChartPlan, { form: "donut" | "bars" }>;
+  /** How many rows went into it, for the line under the title. */
+  rows: number;
+  truncated: boolean;
+  /** When it last ran. A pin that is an hour old must be able to say so. */
+  at: number;
+  /** A refresh is in flight. */
+  busy: boolean;
+  /** The refresh failed, and why. Shown on the pin rather than swallowed. */
+  error: string | null;
 }
 
 export interface ChartState {
@@ -507,6 +553,7 @@ export class TabManager {
     const tab: ScriptTab = {
       id: `t${++idSeq}`,
       connectionId,
+      chartPins: [],
       kind: opts?.kind ?? "sql",
       outputView: "results",
       diagnoses: [],
@@ -660,6 +707,9 @@ export class TabManager {
       const tab: ScriptTab = {
         id: `t${++idSeq}`,
         connectionId,
+        // Not restored from disk, like the log above it: a pin is a comparison
+        // somebody is in the middle of, not a document.
+        chartPins: [],
         kind: "sql",
         // Deliberately not restored: a log of statements is the same category
         // of thing as a result, and the session has never written one down

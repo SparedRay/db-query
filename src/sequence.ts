@@ -99,6 +99,16 @@ export interface SequenceRun {
   entries: SequenceEntry[];
   /** How far into the buffer `entries[].start` is measured from. */
   base: number;
+  /**
+   * The app wrote this statement, not the person (Stage 40).
+   *
+   * Only the Chart view's grouped re-run does, so far. It is logged like any
+   * other run — a statement went to the server, and a log that showed only the
+   * ones somebody typed would be a log you cannot trust to be complete — but
+   * its offsets point into text that was never in the buffer, so a reveal has
+   * to say what it is rather than go looking for it and report it missing.
+   */
+  generated?: boolean;
 }
 
 export interface SequenceLog {
@@ -137,12 +147,18 @@ export function pushRun(log: SequenceLog, run: SequenceRun) {
 }
 
 /** Turn a finished run into a log entry. Nothing here reads the rows. */
-export function runFrom(what: string, base: number, result: ScriptResult): SequenceRun {
+export function runFrom(
+  what: string,
+  base: number,
+  result: ScriptResult,
+  opts: { generated?: boolean } = {},
+): SequenceRun {
   return {
     what,
     at: Date.now(),
     summary: summarise(result),
     base,
+    ...(opts.generated ? { generated: true } : {}),
     entries: result.statements.map(entryFrom),
   };
 }

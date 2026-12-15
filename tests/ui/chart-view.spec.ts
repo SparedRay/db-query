@@ -594,3 +594,186 @@ test("MySQL is offered the grouped re-run on the same result", async ({ page }) 
   await expect(page.locator("#chart-src-server")).toBeVisible();
   await expect(page.locator("#chart-source .chart-src-no")).toHaveCount(0);
 });
+
+/**
+ * **A statement the app wrote is in the log like any other.**
+ *
+ * The grouped re-run is the first SQL this app sends that nobody typed. A log
+ * that showed only the statements somebody typed would be a log you cannot
+ * trust to be complete, which is the one thing Sequence is for — and clicking
+ * the row has to say what the statement is rather than hunt the buffer for it
+ * and report it missing.
+ */
+test("the grouped re-run is logged in Sequence, and says it was generated", async ({ page }) => {
+  await connect(page, {
+    statement_at_cursor: () => ({ sql: "SELECT country, amount FROM sales", start: 0 }),
+    run_script: (args: Record<string, unknown>) =>
+      String(args.sql).includes("chart_source")
+        ? // Echoing the statement back, which is what the backend does: the
+          // log reads `statements[].sql`, so a fixture that returned a
+          // different one would be testing the fixture.
+          rowsResult([{ name: "country" }, { name: "n", sqlType: "INT" }], [["PT", 9]], {
+            sql: String(args.sql),
+          })
+        : rowsResult(SALES_COLS, SALES),
+  });
+  await page.locator(".cm-content").click();
+  await page.keyboard.type("SELECT 1");
+  await page.keyboard.press("Control+Enter");
+  await expect(page.locator("#grid tbody tr[data-row]")).toHaveCount(3);
+
+  await page.click("#res-view-chart");
+  await page.click("#chart-src-server");
+  await page.locator("dialog.ask menu button", { hasText: /^Run$/ }).click();
+  await expect(page.locator("#chart-source .chart-ran")).toContainText("chart_source");
+
+  await page.click("#res-view-sequence");
+  // Newest first: the grouping heads the log, above the run that produced the
+  // result it was derived from.
+  await expect(page.locator("#sequence .seq-run").first()).toContainText("Chart grouping");
+  const row = page.locator("#sequence .seq-row").first();
+  await expect(row).toContainText("chart_source");
+
+  // Double-clicking it says what it is. It was never in the buffer, so "no
+  // longer in this tab" would send somebody through their own undo history
+  // looking for a statement they never wrote.
+  await row.dblclick();
+  await expect(page.locator("#result-note")).toContainText("was never in this tab");
+});
+
+// ------------------------------------------------------------- pinned charts
+
+/**
+ * Stage 40.1: a chart kept on screen while the next one is built.
+ *
+ * The requirement that shapes all of this: **changing the query must not
+ * change a pinned chart.** The second chart in a comparison is nearly always
+ * the first query with something altered, so a pin that followed the tab's
+ * result would vanish at the exact moment it was wanted.
+ */
+
+const pins = (page: Page) => page.locator("#chart-pins .chart-pin");
+const pinTitles = (page: Page) =>
+  page.locator("#chart-pins .chart-pin .chart-title").evaluateAll((n) =>
+    n.map((e) => e.textContent),
+  );
+
+test("a pinned chart survives a new query, and the two can be compared", async ({ page }) => {
+  let which = "status";
+  await connect(page, {
+    statement_at_cursor: () => ({ sql: `SELECT ${which} FROM orders`, start: 0 }),
+    // Echoing the statement back, which is what the backend does — the pin
+    // records `statements[].sql`, so a fixture that answered with something
+    // else would be testing the fixture.
+    run_script: (args: Record<string, unknown>) =>
+      which === "status"
+        ? rowsResult([{ name: "status" }], STATUS, { sql: String(args.sql) })
+        : rowsResult([{ name: "region" }], [["emea"], ["emea"], ["apac"]], {
+            sql: String(args.sql),
+          }),
+  });
+  await page.locator(".cm-content").click();
+  await page.keyboard.type("SELECT 1");
+  await page.keyboard.press("Control+Enter");
+  await page.click("#res-view-chart");
+  await expect(page.locator("#chart-live .chart-title")).toHaveText("Rows by status");
+
+  await page.locator("#chart-live .chart-pin-btn").click();
+  await expect(pins(page)).toHaveCount(1);
+  expect(await pinTitles(page)).toEqual(["Rows by status"]);
+  // The statement that produced it is on the card: two pins of the same shape
+  // from different queries carry the same title, so this is what tells them
+  // apart.
+  await expect(pins(page).first().locator(".chart-pin-sql")).toContainText(
+    "SELECT status FROM orders",
+  );
+
+  // Now the other query, in the same tab. This is the gesture the whole
+  // feature exists for.
+  which = "region";
+  await page.locator(".cm-content").click();
+  await page.keyboard.press("Control+Enter");
+  await page.click("#res-view-chart");
+  await expect(page.locator("#chart-live .chart-title")).toHaveText("Rows by region");
+
+  // The pin is untouched — still the old question, still the old numbers.
+  await expect(pins(page)).toHaveCount(1);
+  expect(await pinTitles(page)).toEqual(["Rows by status"]);
+  await expect(pins(page).first().locator(".chart-ring-total")).toHaveText("100");
+});
+
+test("pins stack newest first, under the live chart, and can be removed", async ({ page }) => {
+  await chartOf(page, [{ name: "status" }], STATUS);
+  await page.locator("#chart-live .chart-pin-btn").click();
+  // A second pin of the same chart: what matters here is the ordering and the
+  // removal, not that the two differ.
+  await page.selectOption("#chart-source .chart-by", "status");
+  await page.locator("#chart-live .chart-pin-btn").click();
+  await expect(pins(page)).toHaveCount(2);
+
+  // The live chart is above them and has not moved.
+  const live = (await page.locator("#chart-live").boundingBox())!;
+  const first = (await pins(page).first().boundingBox())!;
+  expect(first.y).toBeGreaterThan(live.y);
+
+  await pins(page).first().locator("button", { hasText: "Remove" }).click();
+  await expect(pins(page)).toHaveCount(1);
+});
+
+/**
+ * **A refresh re-runs the pin's own statement and keeps the pin's own chart.**
+ *
+ * The group-by and measure belong to the pin, not to the strip — otherwise a
+ * refresh would be a new chart wearing an old one's place.
+ */
+test("refreshing a pin re-runs its statement and updates only its numbers", async ({ page }) => {
+  let total = 3;
+  await connect(page, {
+    statement_at_cursor: () => ({ sql: "SELECT status FROM orders", start: 0 }),
+    run_script: () =>
+      rowsResult(
+        [{ name: "status" }],
+        Array.from({ length: total }, (_, i) => [i === 0 ? "open" : "closed"]),
+      ),
+  });
+  await page.locator(".cm-content").click();
+  await page.keyboard.type("SELECT 1");
+  await page.keyboard.press("Control+Enter");
+  await page.click("#res-view-chart");
+  await page.locator("#chart-live .chart-pin-btn").click();
+  await expect(pins(page).first().locator(".chart-ring-total")).toHaveText("3");
+
+  // The table moved on underneath it.
+  total = 11;
+  await pins(page).first().locator("button", { hasText: "Refresh" }).click();
+  await expect(pins(page).first().locator(".chart-ring-total")).toHaveText("11");
+  // Same chart, same question — only the numbers changed.
+  expect(await pinTitles(page)).toEqual(["Rows by status"]);
+  // And it is logged, because a statement went to the server.
+  await page.click("#res-view-sequence");
+  await expect(page.locator("#sequence .seq-run").first()).toContainText("Chart refresh");
+});
+
+/** A refresh that no longer answers the question says so and keeps the chart. */
+test("a pin whose columns moved says so rather than emptying", async ({ page }) => {
+  let good = true;
+  await connect(page, {
+    statement_at_cursor: () => ({ sql: "SELECT status FROM orders", start: 0 }),
+    run_script: () =>
+      good
+        ? rowsResult([{ name: "status" }], STATUS)
+        : rowsResult([{ name: "n", sqlType: "INT" }], [[1], [2]]),
+  });
+  await page.locator(".cm-content").click();
+  await page.keyboard.type("SELECT 1");
+  await page.keyboard.press("Control+Enter");
+  await page.click("#res-view-chart");
+  await page.locator("#chart-live .chart-pin-btn").click();
+
+  good = false;
+  await pins(page).first().locator("button", { hasText: "Refresh" }).click();
+  await expect(pins(page).first().locator(".chart-pin-error")).toContainText("all numbers");
+  // The chart it had is still there: a pin that silently emptied would be
+  // worse than one that says its query stopped answering the same question.
+  await expect(pins(page).first().locator(".chart-ring-total")).toHaveText("100");
+});

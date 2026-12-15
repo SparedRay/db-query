@@ -67,7 +67,14 @@ import { busyOutline, icon, type IconName } from "./icons";
 import { columnIcon, typeFamily } from "./coltype";
 import { applyTreeFilter, type SchemaLookup } from "./treefilter";
 import { ResultView, cellText, resultSets, type ResultsFor } from "./grid";
-import { GROUP_LIMIT, groupedSql, paintChart, paintSource } from "./chartview";
+import {
+  GROUP_LIMIT,
+  groupedSql,
+  paintChart,
+  paintPins,
+  paintSource,
+  planChart,
+} from "./chartview";
 import { paintDiagnoses } from "./diagnose";
 import {
   TabManager,
@@ -120,7 +127,6 @@ const els = {
   btnCopyMore: $<HTMLButtonElement>("btn-copy-more"),
   copyPop: $<HTMLElement>("copy-pop"),
   btnCancel: $<HTMLButtonElement>("btn-cancel"),
-  btnSchema: $<HTMLButtonElement>("btn-schema"),
   btnSqlfiles: $<HTMLButtonElement>("btn-sqlfiles"),
   jobReport: $<HTMLElement>("job-report"),
   batchPane: $<HTMLElement>("batch-pane"),
@@ -283,6 +289,8 @@ const els = {
   chartPane: $<HTMLElement>("chart-pane"),
   chartSource: $<HTMLElement>("chart-source"),
   chartBody: $<HTMLElement>("chart-body"),
+  chartLive: $<HTMLElement>("chart-live"),
+  chartPins: $<HTMLElement>("chart-pins"),
   seqFilters: $<HTMLElement>("seq-filters"),
   seqAll: $<HTMLButtonElement>("seq-all"),
   seqChanges: $<HTMLButtonElement>("seq-changes"),
@@ -1343,7 +1351,6 @@ for (const [el, name] of [
   [els.btnMigrations, "migrations"],
   [els.btnHistory, "history"],
   [els.btnWorkload, "workload"],
-  [els.btnSchema, "sidebar"],
   [els.btnSqlfiles, "run-files"],
   [els.btnSettings, "settings"],
 ] as const) {
@@ -2515,6 +2522,16 @@ function resultTabOf(
 
 /** The same reveal a result tab's double-click does, from a Sequence row. */
 function revealSequenceEntry(run: SequenceRun, entry: SequenceEntry) {
+  // A statement this app wrote was never in the buffer, so there is nothing to
+  // select. Saying "no longer in this tab" there would be false in a way that
+  // sends somebody looking through their own undo history for it.
+  if (run.generated) {
+    showNote(
+      "The Chart view generated this statement \u2014 it was never in this tab. " +
+        "Its full text is on the row's tooltip.",
+    );
+    return;
+  }
   // The note, not the grid: Sequence's grid is not on screen, and printing the
   // answer there would mean leaving the log to read it. The row's own title
   // already carries the whole statement, so a line is enough here.
@@ -2621,9 +2638,19 @@ function gridOptions(tab: ScriptTab, result: ScriptResult): ResultsFor {
  */
 function showChart(tab: ScriptTab) {
   const onShowResults = () => setOutputView(tab, "results");
+  // The pins are drawn whatever the live chart has to say: they are kept
+  // findings about statements of their own, and a tab that is between runs — or
+  // whose run failed — is exactly when somebody wants to look at them.
+  paintPins(els.chartPins, tab.chartPins, {
+    onRefresh: (id) => void refreshPin(tab, id),
+    onRemove: (id) => {
+      tab.chartPins = tab.chartPins.filter((p) => p.id !== id);
+      showChart(tab);
+    },
+  });
   const say = (message: string) => {
     paintSource(els.chartSource, null);
-    paintChart(els.chartBody, null, { message, onShowResults });
+    paintChart(els.chartLive, null, { message, onShowResults });
   };
 
   // The same three sentences Results gives, so the two views never disagree
@@ -2650,10 +2677,14 @@ function showChart(tab: ScriptTab) {
   const statement = tab.result.statements[results.activeIndex()];
   const caps = tab.connectionId ? capsFor(tab.connectionId) : null;
   const grouped = tab.chart.grouped;
+  // Deferred rather than captured: the plan is worked out again on the click,
+  // which costs one grouping of rows already in memory and saves drawing the
+  // chart twice on every repaint just to know whether there is one to pin.
+  const onPin = () => pinChart(tab, statement?.sql ?? "");
 
   // The chart first, because what it decided is what the strip has to show.
   const plan = paintChart(
-    els.chartBody,
+    els.chartLive,
     grouped
       ? { columns: grouped.columns, rows: grouped.rows, truncated: grouped.truncated }
       : { columns: outcome.columns, rows: outcome.rows, truncated: outcome.truncated },
@@ -2667,9 +2698,17 @@ function showChart(tab: ScriptTab) {
           measure: grouped.measure,
           preAggregated: true,
           onShowResults,
+          onPin,
         }
-      : { by: tab.chart.by, of: tab.chart.of, measure: tab.chart.measure, onShowResults },
+      : {
+          by: tab.chart.by,
+          of: tab.chart.of,
+          measure: tab.chart.measure,
+          onShowResults,
+          onPin,
+        },
   );
+
 
   // **The strip always offers the result's own columns**, even while a grouped
   // answer is on screen: what you can group by is a fact about the query that
@@ -2712,6 +2751,113 @@ function showChart(tab: ScriptTab) {
       showChart(tab);
     },
   });
+}
+
+/**
+ * Keep the chart that is on screen, so another can be built beside it.
+ *
+ * A pin is a **snapshot with the means to refresh itself**: the plan it draws,
+ * and the statement that produced the numbers behind it. Not the rows — those
+ * belong to a result the next run will replace, and a chart needs none of them
+ * to be redrawn.
+ *
+ * The statement is why a pin survives editing the query, which is the whole
+ * point of pinning one: the second chart in a comparison is usually the first
+ * query with something changed, so a pin that followed the tab's result would
+ * disappear at exactly the moment it was wanted.
+ */
+function pinChart(tab: ScriptTab, statementSql: string) {
+  const outcome = tab.result?.statements[results.activeIndex()]?.outcome;
+  if (!outcome || outcome.type !== "rows") return;
+  const grouped = tab.chart.grouped;
+  const src = grouped
+    ? { columns: grouped.columns, rows: grouped.rows, truncated: grouped.truncated }
+    : { columns: outcome.columns, rows: outcome.rows, truncated: outcome.truncated };
+  const opts = grouped
+    ? { by: grouped.by, of: grouped.of, measure: grouped.measure, preAggregated: true }
+    : { by: tab.chart.by, of: tab.chart.of, measure: tab.chart.measure };
+  const plan = planChart(src, opts);
+  if (plan.form === "none") return;
+
+  const sql = grouped ? grouped.sql : statementSql;
+  if (!sql.trim()) return;
+
+  // Newest first, which is also where the eye is: the pin just made is the one
+  // being compared against the chart above it.
+  tab.chartPins.unshift({
+    id: `pin${++pinSeq}`,
+    sql,
+    preAggregated: !!grouped,
+    // A grouped statement carries its own LIMIT; an ordinary one was run
+    // through the app's auto-LIMIT, and a refresh has to reproduce the run
+    // that made the chart rather than a different one.
+    autoLimit: !grouped && els.autoLimit.checked,
+    by: plan.by,
+    of: plan.of,
+    measure: plan.measure,
+    plan,
+    rows: src.rows.length,
+    truncated: src.truncated,
+    at: Date.now(),
+    busy: false,
+    error: null,
+  });
+  showChart(tab);
+}
+
+let pinSeq = 0;
+
+/**
+ * Run a pin's own statement again and redraw it from the answer.
+ *
+ * **The chart does not change — only its numbers.** The group-by and the
+ * measure are the pin's, not the strip's, which is what makes a refresh an
+ * update rather than a new chart wearing an old one's place.
+ */
+async function refreshPin(tab: ScriptTab, id: string) {
+  const pin = tab.chartPins.find((p) => p.id === id);
+  if (!pin || pin.busy || !connected) return;
+  pin.busy = true;
+  pin.error = null;
+  showChart(tab);
+  try {
+    const secs = Number(els.timeout.value) || 0;
+    const res = await api.runScript(tab.id, pin.sql, pin.autoLimit, secs > 0 ? secs : null);
+    // Logged like every other statement this app sends. `generated` only when
+    // the statement really is ours: a pin of the rows in hand re-runs the
+    // user's own SQL, which may still be in the buffer to reveal.
+    pushRun(tab.sequence, runFrom("Chart refresh", 0, res, { generated: pin.preAggregated }));
+    tab.seqScrollTop = 0;
+    const out = res.statements[0]?.outcome;
+    if (!out || out.type !== "rows") {
+      pin.error =
+        out?.type === "error" ? out.message : "That statement no longer returns a result set.";
+      return;
+    }
+    const rows = pin.preAggregated && out.rows.length > GROUP_LIMIT
+      ? out.rows.slice(0, GROUP_LIMIT)
+      : out.rows;
+    const plan = planChart(
+      { columns: out.columns, rows, truncated: out.truncated },
+      { by: pin.by, of: pin.of, measure: pin.measure, preAggregated: pin.preAggregated },
+    );
+    if (plan.form === "none") {
+      // The columns moved under it. Said rather than swallowed, and the chart
+      // it had is left alone — a pin that silently emptied would be worse than
+      // one that says its query no longer answers the same question.
+      pin.error = plan.why;
+      return;
+    }
+    pin.plan = plan;
+    pin.rows = rows.length;
+    pin.truncated = pin.preAggregated ? out.rows.length > GROUP_LIMIT : out.truncated;
+    pin.at = Date.now();
+  } catch (e) {
+    pin.error = String(e);
+  } finally {
+    pin.busy = false;
+    if (isFocused(tab)) showChart(tab);
+  }
 }
 
 /**
@@ -2776,6 +2922,12 @@ async function askServerGrouped(
     // No auto-LIMIT: the statement carries its own, and rewriting a statement
     // the user has just approved would send something other than what they saw.
     const res = await api.runScript(tab.id, generated, false, null);
+    // **Logged like any other run.** A statement went to the server; a log that
+    // showed only the ones somebody typed would be a log you cannot trust to be
+    // complete, which is the one thing Sequence is for. Marked `generated`, so
+    // a click on the row says what it is rather than hunting the buffer for it.
+    pushRun(tab.sequence, runFrom("Chart grouping", 0, res, { generated: true }));
+    tab.seqScrollTop = 0;
     const out = res.statements[0]?.outcome;
     if (!out || out.type !== "rows") {
       showNote(out?.type === "error" ? out.message : "The grouping returned nothing.");
@@ -5954,12 +6106,10 @@ function toggleSchema(open: boolean) {
   // nobody can see.
   els.sidebar.hidden = !open;
   els.vsplit.hidden = !open;
-  els.btnSchema.setAttribute("aria-pressed", String(open));
-  els.btnSchema.classList.toggle("on", open);
+  // Nothing else to keep in step. Since Stage 40 the state is shown by the
+  // rail's own bar — `#app.schema-closed .rail-item.active::before`, one CSS
+  // rule, no repaint — rather than by a button that had to be told.
 }
-
-els.btnSchema.onclick = () => toggleSchema(!schemaOpen);
-els.btnSchema.classList.add("on");
 
 // Carets from the app's own icon set, so each part reads as something that
 // opens and shuts — like every group in the schema tree.

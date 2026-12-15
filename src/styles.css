@@ -3149,17 +3149,42 @@ button .spinner {
 }
 .chart-body {
   flex: 1 1 auto; min-height: 0; overflow: auto;
-  padding: 12px 14px 16px; display: flex; flex-direction: column; gap: 12px;
+  padding: 12px 14px 16px; display: flex; flex-direction: column; gap: 14px;
 }
-.chart-body > .empty { margin: auto; max-width: 52ch; text-align: center; }
-.chart-body > .empty p { margin: 0 0 10px; line-height: 1.6; }
+.chart-live { display: flex; flex-direction: column; gap: 12px; }
+.chart-live > .empty { margin: auto; max-width: 52ch; text-align: center; }
+.chart-live > .empty p { margin: 0 0 10px; line-height: 1.6; }
+
+/* The kept charts. A rule above each rather than a card border: they are a
+   list of the same kind of thing as the chart above them, not a different
+   kind of object, and boxing them would say otherwise. */
+.chart-pins { display: flex; flex-direction: column; gap: 14px; }
+.chart-pin {
+  display: flex; flex-direction: column; gap: 10px;
+  padding-top: 13px; border-top: 1px solid var(--border);
+}
+.chart-pin > .chart-donut { max-width: 640px; }
+.chart-pin > .chart-plot { max-width: 760px; }
+.chart-pin-sql {
+  font-family: var(--mono); font-size: 10.5px; color: var(--fg-dim);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 760px;
+}
+.chart-pin-error { margin: 0; font-size: 11px; color: var(--danger-fg); max-width: 72ch; }
+/* Pushed to the right of the head, away from the title it is not part of. */
+.chart-head .mini:first-of-type { margin-left: auto; }
 /* Capped, and left-aligned rather than centred. The output pane is as wide as
    the window; a legend stretched across all of it puts a name and its figure
    half a metre apart on a wide screen, and a bar chart whose rows are 1200px
    long is a ruler, not a comparison. */
-.chart-body > .chart-donut { max-width: 640px; }
-.chart-body > .chart-plot, .chart-body > .chart-note { max-width: 760px; }
-.chart-head { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
+.chart-live > .chart-donut { max-width: 640px; }
+.chart-live > .chart-plot, .chart-live > .chart-note { max-width: 760px; }
+.chart-pin > .chart-note { max-width: 760px; }
+/* Capped with the chart under it, so a control sits at the chart's right edge
+   rather than the window's — on a wide pane the Pin button was a hand's width
+   away from the thing it pins. */
+.chart-head {
+  display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; max-width: 760px;
+}
 /* The title says what is plotted against what. It is the axis labels this
    chart does not otherwise have, so it is a heading rather than a caption. */
 .chart-title {
