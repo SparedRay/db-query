@@ -777,3 +777,39 @@ test("a pin whose columns moved says so rather than emptying", async ({ page }) 
   // worse than one that says its query stopped answering the same question.
   await expect(pins(page).first().locator(".chart-ring-total")).toHaveText("100");
 });
+
+/**
+ * **Stage 38 D5: an icon on every control, and `Show labels` hides the name.**
+ *
+ * These three were built as bare text, which breaks the rule two ways — the
+ * preference cannot reach a word that is not a `.btn-label`, and with labels
+ * off they would have been three empty boxes. Guarded here because the rule
+ * lives in a stage doc and a new button is exactly where it gets forgotten.
+ */
+test("the chart's controls carry a glyph and a hideable word", async ({ page }) => {
+  await chartOf(page, [{ name: "status" }], STATUS);
+  await page.locator("#chart-live .chart-pin-btn").click();
+
+  const controls = page.locator(
+    "#chart-live .chart-pin-btn, #chart-pins .chart-pin .chart-head button",
+  );
+  await expect(controls).toHaveCount(3);
+  for (let i = 0; i < 3; i++) {
+    const b = controls.nth(i);
+    await expect(b.locator("svg")).toHaveCount(1);
+    await expect(b.locator(".btn-label")).toHaveCount(1);
+    // `.labelled` is what lets the stylesheet tighten exactly the buttons with
+    // a word to lose, and nothing else.
+    await expect(b).toHaveClass(/labelled/);
+  }
+  await expect(controls.nth(0)).toContainText("Pin");
+  await expect(controls.nth(1)).toContainText("Refresh");
+  await expect(controls.nth(2)).toContainText("Remove");
+
+  // With the preference off the word goes and the glyph stays.
+  await page.click("#btn-settings");
+  await page.uncheck("#set-labels");
+  await page.click("#set-close");
+  await expect(controls.nth(0).locator("svg")).toBeVisible();
+  await expect(controls.nth(0).locator(".btn-label")).toBeHidden();
+});

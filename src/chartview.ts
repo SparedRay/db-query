@@ -34,6 +34,7 @@
 
 import type { CellValue, ColumnMeta } from "./api";
 import { cellText } from "./grid";
+import { icon, type IconName } from "./icons";
 import { typeFamily, type TypeFamily } from "./coltype";
 import { donut, rankedBars, type Slice, type Slot, type BarRow } from "./charts";
 import type { ChartMeasure, ChartState, PinnedChart } from "./tabs";
@@ -349,6 +350,28 @@ export function planTitle(plan: Extract<ChartPlan, { form: "donut" | "bars" }>):
   return `${what} by ${plan.by}`;
 }
 
+/**
+ * A `.mini` control, built the way the editor head's are (Stage 38 D5).
+ *
+ * **A glyph leads and the word follows it**, inside a `.btn-label` the
+ * `Show labels` preference may take away, with `.labelled` so the stylesheet
+ * can tighten exactly the buttons that have a word to lose. A button built as
+ * bare text is one the preference cannot reach and one that reads as nothing
+ * with labels off — which is what these three were until it was pointed out.
+ */
+function miniButton(name: IconName, label: string, title: string): HTMLButtonElement {
+  const b = document.createElement("button");
+  b.type = "button";
+  b.className = "mini labelled";
+  b.title = title;
+  b.append(icon(name));
+  const word = document.createElement("span");
+  word.className = "btn-label";
+  word.textContent = label;
+  b.append(word);
+  return b;
+}
+
 function el(tag: string, cls: string, text?: string): HTMLElement {
   const node = document.createElement(tag);
   node.className = cls;
@@ -385,7 +408,7 @@ export function paintChart(
   if (plan.form === "none") {
     const box = el("div", "empty");
     box.append(el("p", "", plan.why));
-    const back = el("button", "mini", "Show the rows") as HTMLButtonElement;
+    const back = miniButton("table", "Show the rows", "Back to the result this chart is of.");
     back.onclick = opts.onShowResults;
     box.append(back);
     host.append(box);
@@ -437,11 +460,13 @@ export function renderPlan(
   if (opts.sub !== undefined) head.append(el("span", "chart-sub", opts.sub));
   for (const a of opts.actions ?? []) head.append(a);
   if (opts.onPin) {
-    const pin = el("button", "mini chart-pin-btn", "Pin") as HTMLButtonElement;
-    pin.type = "button";
-    pin.title =
+    const pin = miniButton(
+      "pin",
+      "Pin",
       "Keep this chart on screen while you build another, so the two can be " +
-      "compared. A pinned chart does not change when the query does.";
+        "compared. A pinned chart does not change when the query does.",
+    );
+    pin.classList.add("chart-pin-btn");
     pin.onclick = opts.onPin;
     head.append(pin);
   }
@@ -729,17 +754,18 @@ export function paintPins(host: HTMLElement, pins: PinnedChart[], h: PinHandlers
   for (const pin of pins) {
     const card = el("div", "chart-pin");
 
-    const refresh = el("button", "mini", pin.busy ? "Refreshing…" : "Refresh") as HTMLButtonElement;
-    refresh.type = "button";
-    refresh.disabled = pin.busy;
-    refresh.title =
+    const refresh = miniButton(
+      "refresh",
+      pin.busy ? "Refreshing\u2026" : "Refresh",
       "Run this chart's own statement again and redraw it. The chart stays as " +
-      "it is — only its numbers change.";
+        "it is \u2014 only its numbers change.",
+    );
+    refresh.disabled = pin.busy;
     refresh.onclick = () => h.onRefresh(pin.id);
 
-    const remove = el("button", "mini", "Remove") as HTMLButtonElement;
-    remove.type = "button";
-    remove.title = "Stop keeping this chart.";
+    // `close`, not `trash`: this stops keeping a chart on screen. Nothing is
+    // deleted, and a bin would say something was.
+    const remove = miniButton("close", "Remove", "Stop keeping this chart.");
     remove.onclick = () => h.onRemove(pin.id);
 
     renderPlan(card, pin.plan, {

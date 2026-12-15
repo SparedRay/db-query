@@ -108,7 +108,12 @@ export type IconName =
   // "gone past without being touched" — which drew well at 16px and not at
   // all inside a 15px checkbox, where the only thing a glyph has to say is
   // whether the box is ticked.
-  | "check";
+  | "check"
+  // Stage 40.1: keeping a chart on screen. A drawing pin seen from the side —
+  // a head, a shaft and a point — rather than the map marker the word also
+  // means, because what this does is hold a thing in place on a page and not
+  // mark a location on one.
+  | "pin";
 
 /**
  * Path markup per icon, on a 16×16 grid.
@@ -236,6 +241,12 @@ const PATHS: Record<IconName, string> = {
   // Drawn a little heavier than the rest because it is the only icon here that
   // is read at 11px.
   check: '<path d="M3.4 8.4l3.2 3.2 6.1-6.8" stroke-width="1.8"/>',
+  // Head, shaft, point. The head is a bar across the top so the shape reads at
+  // 12px, where a round pinhead closes up into a blob.
+  pin:
+    '<path d="M5.1 2.6h5.8"/>' +
+    '<path d="M6.4 2.6v3.6L4.6 8.5v1.1h6.8V8.5L9.6 6.2V2.6"/>' +
+    '<path d="M8 9.6v3.8"/>',
 };
 
 const SVG_NS = "http://www.w3.org/2000/svg";

@@ -132,7 +132,7 @@ fn fold(word: &str) -> String {
 }
 
 /// The identifiers a text contains, **whole**: `loaned_title` as one name
-/// rather than as the words `enrolled` and `debt`.
+/// rather than as the words `loaned` and `title`.
 ///
 /// This is what lets naming a table outrank merely using its words. Asking to
 /// "select from readers_backup" uses the word `reader_*`, so it also names
@@ -172,7 +172,7 @@ pub fn words(text: &str) -> HashSet<String> {
 }
 
 /// `holdBalance` to `hold`, `balance`. A run of capitals stays whole, so
-/// `readerID` yields `party_*` and `id` rather than one letter at a time.
+/// `readerID` yields `reader_*` and `id` rather than one letter at a time.
 fn camel_parts(s: &str) -> Vec<String> {
     let chars: Vec<char> = s.chars().collect();
     let mut out = Vec::new();
@@ -196,7 +196,7 @@ fn camel_parts(s: &str) -> Vec<String> {
 ///
 /// Either it used the whole name — `loaned_title`, which folds to the same set
 /// of words — or it used every word of it: "every loaned title" names
-/// `loaned_title`, while "every debt" does not name `loaned_title_detail`.
+/// `loaned_title`, while "every title" does not name `loaned_title_detail`.
 ///
 /// Requiring *every* word rather than any is what keeps a schema full of
 /// `client_*` tables from all matching the word "reader". The table actually

@@ -566,6 +566,50 @@ Pins stack under the live chart, newest first: the live chart is where the work
 is and must not move as pins accumulate, and the pin just made is the one being
 compared against it.
 
+### 8.5 The chart's controls follow D5
+
+Pin, Refresh and Remove were built as bare text, which breaks Stage 38's D5
+two ways: `Show labels` cannot reach a word that is not a `.btn-label`, and
+with labels off three empty boxes is what would have been left. They are
+`mini labelled` now — a glyph leads, the word follows inside a `.btn-label`,
+and `Show the rows` in the empty state went with them.
+
+`icons.ts` gains a `pin`: a drawing pin seen from the side, head, shaft and
+point, rather than the map marker the word also means — what this does is hold
+a thing in place on a page, not mark a location on one. Remove takes `close`
+and not `trash`, because it stops keeping a chart and deletes nothing; a bin
+would say otherwise.
+
+A test now asserts the glyph, the `.btn-label` and the `labelled` class on all
+three, because the rule lives in another stage's doc and a new button is
+exactly where it goes missing.
+
+### 8.6 The fixture schema is invented, as it should always have been
+
+This repository is public, and its fixtures carried a real database: the
+tables, columns and index names of the server the performance work (Stage 31),
+the schema-relevance work (Stage 30) and the diagnosis work were measured
+against, including a verbatim field report naming eight of its tables.
+
+Renamed throughout to an invented library domain — `Publisher`,
+`loaned_title`, `loaned_reader`, `readers`, `reader_status`, `branch_sub_id`,
+`libdata`, and the rest — across three stage docs, five Rust modules and four
+spec files. The *shapes* are kept, because several tests turn on them: the
+mixed-case table beside its lowercase form, the `CamelCase` column in a
+snake_case table, the index names that exercise prefix matching, and the
+alphabetical positions that Stage 30's "past the letter C" story depends on.
+
+Two things were left alone on purpose. `acl_rule` with `ptype` and `v0` is
+Casbin's own schema, present in thousands of projects and not anybody's
+invention. And the **measurements** stay — 40,668,477 executions, 108 billion
+rows, 79h 23m — because a number without a name identifies nothing and they
+are the evidence three stages were argued from.
+
+**Renaming does not reach the history.** Every one of these names is still in
+this repository's earlier commits, and a public repository's history is public.
+Changing that means rewriting it, which is a decision about the published
+repository rather than a change to the working tree.
+
 ## 9. Still open
 
 **A re-run forgets the widths**, by design: `tab.colWidths.clear()` runs on

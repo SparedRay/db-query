@@ -60,6 +60,15 @@ of what the document holds, and `cg sync` can therefore check it.
   not a milestone.
 - **Corrections are content.** When implementation proves a plan wrong, write
   down what was wrong and why — that is usually the most useful part.
+- **Fixtures are invented.** This repository is public. Tables, columns, index
+  names, database names and glossary terms in tests, doc examples and field
+  reports are made up — never a real server's. Measurements are fine: a number
+  with no name beside it identifies nothing, and the numbers are the evidence.
+  Stage 40 §8.6 is what it costs to fix this afterwards, and why renaming the
+  working tree does not reach the published history.
+- **A frozen tracker may be edited to take a real name out of it**, and only
+  for that. It is the one exception to the rule above, because the alternative
+  is leaving the thing published. Say what was done in the current tracker.
 - **Code and docs do not drift.** A change that makes `ARCHITECTURE.md` wrong
   is not finished. See the rule below, which has teeth.
 
