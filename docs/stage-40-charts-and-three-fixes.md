@@ -566,6 +566,29 @@ Pins stack under the live chart, newest first: the live chart is where the work
 is and must not move as pins accumulate, and the pin just made is the one being
 compared against it.
 
+#### A correction, from use: pinning is not copying
+
+> *"the pin looks like it push the chart to the bottom but the pin still shows
+> ... Otherwise when pinning we have same chart twice"*
+
+The first build drew the live chart **and** its pin, which put the identical
+picture on screen twice with a Pin button still offering to make a third. A pin
+*is* that chart; what pinning changes is which buttons it carries.
+
+So `ChartState.pinnedAs` names the pin that stands in for the live chart, and
+while it is set the live chart is not drawn at all. The chart does not move
+when you pin it — Pin becomes Refresh and Remove, and nothing else happens.
+Anything that would draw a *different* chart clears the stand-in and fills the
+live slot again: a new measure, a new group-by, the other source, a new run.
+**Changing the measure is what puts a second chart on top of the kept one**,
+which is the comparison the feature is for.
+
+That also exposed a leak worth its own line: `tab.chart` is part of
+`emptyResultState`, but a run does not call it — it assigns `tab.result` and
+clears `colWidths` by hand. So the chart's configuration, *and a grouped answer
+about the previous statement*, survived into the next result. `run()` now
+resets it. The pins do not reset, which is the whole point of them.
+
 ### 8.5 The chart's controls follow D5
 
 Pin, Refresh and Remove were built as bare text, which breaks Stage 38's D5

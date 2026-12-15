@@ -51,6 +51,7 @@ import {
   type ScriptResult,
   type Outcome,
   type ColumnMeta,
+  type StatementResult,
 } from "./api";
 import { copyAndReport, copyText, wireCopyButton } from "./clipboard";
 import { choose, showValue } from "./dialog";
@@ -74,11 +75,13 @@ import {
   paintPins,
   paintSource,
   planChart,
+  type SourceStrip,
 } from "./chartview";
 import { paintDiagnoses } from "./diagnose";
 import {
   TabManager,
   clearResult,
+  emptyChartState,
   type ChartMeasure,
   type OutputView,
   type ScriptTab,
@@ -2645,11 +2648,15 @@ function showChart(tab: ScriptTab) {
     onRefresh: (id) => void refreshPin(tab, id),
     onRemove: (id) => {
       tab.chartPins = tab.chartPins.filter((p) => p.id !== id);
+      // Removing the pin that stands in for the live chart gives the live
+      // chart back, rather than leaving the view with nothing in it.
+      if (tab.chart.pinnedAs === id) tab.chart.pinnedAs = null;
       showChart(tab);
     },
   });
   const say = (message: string) => {
     paintSource(els.chartSource, null);
+    els.chartLive.hidden = false;
     paintChart(els.chartLive, null, { message, onShowResults });
   };
 
@@ -2682,6 +2689,31 @@ function showChart(tab: ScriptTab) {
   // chart twice on every repaint just to know whether there is one to pin.
   const onPin = () => pinChart(tab, statement?.sql ?? "");
 
+  /**
+   * **The live chart is not drawn while a pin already is it.**
+   *
+   * Pinning used to leave the same picture on screen twice, one above the
+   * other, with a Pin button still offering to make a third. A pin *is* this
+   * chart; what pinning changes is which buttons it carries. The live slot
+   * fills again the moment the configuration would draw something else — a
+   * different measure, a different group-by, the other source — which is the
+   * gesture that puts a new chart on top of the kept one.
+   */
+  const pinned = tab.chartPins.find((p) => p.id === tab.chart.pinnedAs) ?? null;
+  els.chartLive.hidden = pinned !== null;
+  if (pinned) {
+    els.chartLive.replaceChildren();
+    paintSource(
+      els.chartSource,
+      sourceStrip(tab, outcome, statement, caps, {
+        by: pinned.by,
+        measure: pinned.measure,
+        of: pinned.of,
+      }),
+    );
+    return;
+  }
+
   // The chart first, because what it decided is what the strip has to show.
   const plan = paintChart(
     els.chartLive,
@@ -2710,9 +2742,6 @@ function showChart(tab: ScriptTab) {
   );
 
 
-  // **The strip always offers the result's own columns**, even while a grouped
-  // answer is on screen: what you can group by is a fact about the query that
-  // ran, not about the two columns the server sent back from the last grouping.
   const showing =
     plan.form === "none"
       ? {
@@ -2722,7 +2751,27 @@ function showChart(tab: ScriptTab) {
         }
       : { by: plan.by, measure: plan.measure, of: plan.of };
 
-  paintSource(els.chartSource, {
+  paintSource(els.chartSource, sourceStrip(tab, outcome, statement, caps, showing));
+}
+
+/**
+ * The strip's arguments, in one place.
+ *
+ * Both paths through `showChart` need it — the one that draws a live chart and
+ * the one that does not because a pin already is it — and the only thing that
+ * differs between them is what the controls should read.
+ */
+function sourceStrip(
+  tab: ScriptTab,
+  outcome: Outcome & { type: "rows" },
+  statement: StatementResult | undefined,
+  caps: Capabilities | null,
+  showing: { by: string; measure: ChartMeasure; of: string | null },
+): SourceStrip {
+  // **The strip always offers the result's own columns**, even while a grouped
+  // answer is on screen: what you can group by is a fact about the query that
+  // ran, not about the two columns the server sent back from the last grouping.
+  return {
     showing,
     columns: outcome.columns,
     state: tab.chart,
@@ -2743,14 +2792,19 @@ function showChart(tab: ScriptTab) {
       // no longer matches the controls is dropped rather than left to look as
       // though it answered the new question.
       tab.chart.grouped = null;
+      // And the kept chart stops standing in for the live one, because the
+      // live one is now a different chart. This is what puts a new picture on
+      // top of the pinned one.
+      tab.chart.pinnedAs = null;
       showChart(tab);
     },
     onAskServer: () => void askServerGrouped(tab, outcome, statement?.sql ?? "", showing),
     onTheseRows: () => {
       tab.chart.grouped = null;
+      tab.chart.pinnedAs = null;
       showChart(tab);
     },
-  });
+  };
 }
 
 /**
@@ -2802,6 +2856,9 @@ function pinChart(tab: ScriptTab, statementSql: string) {
     busy: false,
     error: null,
   });
+  // The live chart is now this pin. `showChart` draws one or the other, never
+  // both — see the note there.
+  tab.chart.pinnedAs = tab.chartPins[0].id;
   showChart(tab);
 }
 
@@ -3127,6 +3184,13 @@ async function run(sql: string, base = 0, what = "Run") {
     tab.activeResultIndex = ResultView.initialIndex(res);
     tab.scrollTop = 0;
     tab.colWidths.clear();
+    // **The chart's configuration belongs to the result it was made for**, and
+    // this is a different result: the columns to group by may not even exist
+    // in it. That clears the grouped answer, which was about the old
+    // statement, and the stand-in that hides the live chart while a pin is it
+    // — a new run is exactly when the live chart has to come back. The pins
+    // themselves are untouched; they are why this feature exists.
+    tab.chart = emptyChartState();
     tab.activeDb = st.currentDatabase;
     tab.serverConnId = st.connectionId;
 

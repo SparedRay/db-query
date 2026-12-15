@@ -681,6 +681,10 @@ test("a pinned chart survives a new query, and the two can be compared", async (
   await page.locator("#chart-live .chart-pin-btn").click();
   await expect(pins(page)).toHaveCount(1);
   expect(await pinTitles(page)).toEqual(["Rows by status"]);
+  // **Pinning does not leave the same chart on screen twice.** The live slot
+  // empties, because a pin *is* this chart — what changed is its buttons.
+  await expect(page.locator("#chart-live")).toBeHidden();
+  await expect(page.locator("#chart-live .chart-title")).toHaveCount(0);
   // The statement that produced it is on the card: two pins of the same shape
   // from different queries carry the same title, so this is what tells them
   // apart.
@@ -702,22 +706,46 @@ test("a pinned chart survives a new query, and the two can be compared", async (
   await expect(pins(page).first().locator(".chart-ring-total")).toHaveText("100");
 });
 
-test("pins stack newest first, under the live chart, and can be removed", async ({ page }) => {
-  await chartOf(page, [{ name: "status" }], STATUS);
+/**
+ * **Changing the measure is what puts a new chart on top of a kept one.**
+ *
+ * Pinning alone cannot, because a pin is the chart that was there — asking for
+ * something else is what makes a second chart exist to compare.
+ */
+test("a new measure draws a new chart above the pinned one", async ({ page }) => {
+  await chartOf(page, [{ name: "status" }, { name: "cost", sqlType: "INT" }], [
+    ["open", 10],
+    ["open", 4],
+    ["closed", 6],
+  ]);
+  // The types chose the sum; pin that.
+  await expect(page.locator("#chart-live .chart-title")).toHaveText("Sum of cost by status");
   await page.locator("#chart-live .chart-pin-btn").click();
-  // A second pin of the same chart: what matters here is the ordering and the
-  // removal, not that the two differ.
-  await page.selectOption("#chart-source .chart-by", "status");
-  await page.locator("#chart-live .chart-pin-btn").click();
-  await expect(pins(page)).toHaveCount(2);
+  await expect(page.locator("#chart-live")).toBeHidden();
+  await expect(pins(page)).toHaveCount(1);
 
-  // The live chart is above them and has not moved.
+  // Asking a different question brings the live chart back, above the pin.
+  await page.selectOption("#chart-source .chart-measure", "count");
+  await expect(page.locator("#chart-live")).toBeVisible();
+  await expect(page.locator("#chart-live .chart-title")).toHaveText("Rows by status");
+  expect(await pinTitles(page)).toEqual(["Sum of cost by status"]);
+
   const live = (await page.locator("#chart-live").boundingBox())!;
   const first = (await pins(page).first().boundingBox())!;
-  expect(first.y).toBeGreaterThan(live.y);
+  expect(first.y, "the kept chart is not under the live one").toBeGreaterThan(live.y);
 
+  // Pin the second one too: now there are two kept charts and no live one.
+  await page.locator("#chart-live .chart-pin-btn").click();
+  await expect(pins(page)).toHaveCount(2);
+  expect(await pinTitles(page)).toEqual(["Rows by status", "Sum of cost by status"]);
+  await expect(page.locator("#chart-live")).toBeHidden();
+
+  // Removing the pin that stands in for the live chart gives it back rather
+  // than leaving the view empty.
   await pins(page).first().locator("button", { hasText: "Remove" }).click();
   await expect(pins(page)).toHaveCount(1);
+  await expect(page.locator("#chart-live")).toBeVisible();
+  await expect(page.locator("#chart-live .chart-title")).toHaveText("Rows by status");
 });
 
 /**
@@ -787,8 +815,13 @@ test("a pin whose columns moved says so rather than emptying", async ({ page }) 
  * lives in a stage doc and a new button is exactly where it gets forgotten.
  */
 test("the chart's controls carry a glyph and a hideable word", async ({ page }) => {
-  await chartOf(page, [{ name: "status" }], STATUS);
+  await chartOf(page, [{ name: "status" }, { name: "cost", sqlType: "INT" }], [
+    ["open", 10],
+    ["closed", 6],
+  ]);
   await page.locator("#chart-live .chart-pin-btn").click();
+  // Back to a live chart beside the pinned one, so all three controls exist.
+  await page.selectOption("#chart-source .chart-measure", "count");
 
   const controls = page.locator(
     "#chart-live .chart-pin-btn, #chart-pins .chart-pin .chart-head button",

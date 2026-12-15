@@ -3159,8 +3159,12 @@ button .spinner {
    list of the same kind of thing as the chart above them, not a different
    kind of object, and boxing them would say otherwise. */
 .chart-pins { display: flex; flex-direction: column; gap: 14px; }
-.chart-pin {
-  display: flex; flex-direction: column; gap: 10px;
+.chart-pin { display: flex; flex-direction: column; gap: 10px; }
+/* A rule *between* charts, never above the first thing on screen. When the
+   live chart is pinned it is not drawn, so the top pin is the top of the view
+   and a line above it would be a border round nothing. */
+.chart-pin + .chart-pin,
+.chart-live:not([hidden]) ~ .chart-pins > .chart-pin:first-child {
   padding-top: 13px; border-top: 1px solid var(--border);
 }
 .chart-pin > .chart-donut { max-width: 640px; }

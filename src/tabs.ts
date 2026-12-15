@@ -332,10 +332,19 @@ export interface ChartState {
   /** The numeric column a sum or an average is over. */
   of: string | null;
   grouped: GroupedChart | null;
+  /**
+   * The pin that *is* the chart this configuration would draw.
+   *
+   * Set by pinning, cleared by anything that changes what the live chart would
+   * be. While it is set the live chart is not drawn at all: a pin is the same
+   * chart, and showing both put the identical picture on screen twice with a
+   * Pin button still offering to do it again.
+   */
+  pinnedAs: string | null;
 }
 
 export function emptyChartState(): ChartState {
-  return { by: null, measure: null, of: null, grouped: null };
+  return { by: null, measure: null, of: null, grouped: null, pinnedAs: null };
 }
 
 export function emptyResultState() {
